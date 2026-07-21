@@ -1,17 +1,19 @@
 # @cosmosos/mcp-ephemeris
 
-**Le vrai ciel, pour votre IA.** Un serveur [MCP](https://modelcontextprotocol.io)
-qui donne à n'importe quel assistant (Claude, Cursor, agents) des **positions
-planétaires calculées** — jamais devinées — grâce au moteur d'éphémérides
-[Swiss Ephemeris](https://www.astro.com/swisseph/), et **validées contre
-JPL Horizons (NASA)** à moins d'une seconde d'arc.
+**The real sky, for your AI.** An [MCP](https://modelcontextprotocol.io) server
+that gives any assistant (Claude, Cursor, agents) **computed planetary
+positions** — never guessed — powered by the
+[Swiss Ephemeris](https://www.astro.com/swisseph/) engine, and **validated
+against JPL Horizons (NASA)** to under one arcsecond.
 
-> **Principe cardinal : le LLM ne calcule jamais.** Ce serveur est une façade sur
-> un moteur d'éphémérides. Le modèle interprète&nbsp;; le ciel, lui, est un fait.
+> **Cardinal rule: the LLM never computes.** This server is a facade over an
+> ephemeris engine. The model interprets; the sky is a fact.
 
-## Démarrage rapide (Claude Desktop)
+*(Version française : <https://llmastro.com/notre-moteur>)*
 
-Ouvrez **Réglages → Développeur → Modifier la configuration**, puis ajoutez&nbsp;:
+## Quick start (Claude Desktop)
+
+Open **Settings → Developer → Edit Config**, then add:
 
 ```json
 {
@@ -24,131 +26,128 @@ Ouvrez **Réglages → Développeur → Modifier la configuration**, puis ajoute
 }
 ```
 
-Quittez complètement Claude Desktop (barre des tâches) et relancez-le. Demandez
-ensuite&nbsp;: *« Quelle est la phase de la Lune aujourd'hui ? »* — Claude appelle
-le serveur et répond à partir de positions réellement calculées.
+Fully quit Claude Desktop (system tray) and relaunch it. Then ask:
+*"What's the moon phase today?"* — Claude calls the server and answers from
+genuinely computed positions.
 
-**Cursor / Windsurf / autres** : ajoutez la même entrée `llmastro`
-(`command: npx`, `args: ["-y", "@cosmosos/mcp-ephemeris"]`) dans la configuration
-MCP de votre client.
+**Cursor / Windsurf / others**: add the same `llmastro` entry
+(`command: npx`, `args: ["-y", "@cosmosos/mcp-ephemeris"]`) to your client's MCP
+configuration.
 
-## Outils exposés
+## Tools exposed
 
-**19 outils**, tous adossés au même moteur calculé côté serveur.
+**19 tools**, all backed by the same server-side computed engine.
 
-### Positions & ciel
-| Outil | Entrée | Sortie |
+### Positions & sky
+| Tool | Input | Output |
 |---|---|---|
-| `get_planet_positions` | `datetime` (ISO UTC) | positions écliptiques de tous les corps (signe, degré, rétro) |
-| `get_moon_phase` | `datetime` (ISO UTC) | phase lunaire, illumination %, description |
-| `get_current_sky` | `latitude`, `longitude` | le ciel maintenant (transits du moment) pour un lieu |
-| `get_aspects` | `datetime` (ISO UTC) | grille d'aspects majeurs+mineurs entre les corps |
+| `get_planet_positions` | `datetime` (ISO UTC) | ecliptic positions of all bodies (sign, degree, retro) |
+| `get_moon_phase` | `datetime` (ISO UTC) | moon phase, illumination %, description |
+| `get_current_sky` | `latitude`, `longitude` | the sky right now (current transits) for a place |
+| `get_aspects` | `datetime` (ISO UTC) | grid of major + minor aspects between bodies |
 
-### Thème natal & relations
-| Outil | Entrée | Sortie |
+### Natal chart & relationships
+| Tool | Input | Output |
 |---|---|---|
-| `get_natal_chart` | naissance + `zodiac` (tropical/sidéral), `houseSystem` (7 systèmes) | thème complet : maisons, aspects, ASC/MC, phase lunaire, Lots hermétiques |
-| `get_transits` | naissance + `datetime` optionnel | aspects transit→natal, triés par orbe |
-| `get_synastry` | deux naissances | aspects inter-thèmes + résumé harmonie/tension |
-| `get_composite_chart` | deux naissances | thème composite par mi-points |
-| `get_secondary_progressions` | naissance + `targetDate` | positions progressées (« un jour = un an ») |
-| `get_solar_return` | naissance + `year` (+ lieu optionnel) | instant + thème du retour solaire |
-| `get_lunar_return` | naissance + `after` optionnel | instant + thème du prochain retour lunaire |
+| `get_natal_chart` | birth + `zodiac` (tropical/sidereal), `houseSystem` (7 systems) | full chart: houses, aspects, ASC/MC, moon phase, Hermetic Lots |
+| `get_transits` | birth + optional `datetime` | transit→natal aspects, sorted by orb |
+| `get_synastry` | two births | inter-chart aspects + harmony/tension summary |
+| `get_composite_chart` | two births | midpoint composite chart |
+| `get_secondary_progressions` | birth + `targetDate` | progressed positions ("a day for a year") |
+| `get_solar_return` | birth + `year` (+ optional place) | instant + chart of the solar return |
+| `get_lunar_return` | birth + optional `after` | instant + chart of the next lunar return |
 
-### Événements célestes
-| Outil | Entrée | Sortie |
+### Celestial events
+| Tool | Input | Output |
 |---|---|---|
-| `get_ingresses` | `body`, `start`, `end` | dates de changement de signe (robuste au rétrograde) |
-| `get_retrograde_windows` | `body`, `start`, `end` | stations rétrograde/directe sur la période |
-| `get_eclipse_details` | `datetime`, `kind` | magnitude, obscuration, Saros d'une éclipse connue *(swisseph)* |
-| `get_next_eclipse` | `from`, `kind`, `backward` optionnel | prochaine/précédente éclipse : maximum, type, contacts *(swisseph)* |
+| `get_ingresses` | `body`, `start`, `end` | sign-change dates (retrograde-robust) |
+| `get_retrograde_windows` | `body`, `start`, `end` | retrograde/direct stations over the range |
+| `get_eclipse_details` | `datetime`, `kind` | magnitude, obscuration, Saros of a known eclipse *(swisseph)* |
+| `get_next_eclipse` | `from`, `kind`, optional `backward` | next/previous eclipse: maximum, type, contacts *(swisseph)* |
 
-### Astrocartographie, numérologie, autorité
-| Outil | Entrée | Sortie |
+### Astrocartography, numerology, authority
+| Tool | Input | Output |
 |---|---|---|
-| `get_astrocartography` | `datetime` (ISO UTC) | lignes planétaires MC/IC + parans (croisements) |
-| `get_life_path` | `date` (YYYY-MM-DD) | nombre du chemin de vie (numérologie) |
-| `get_engine_diagnostic` | — | moteur actif, chargement de l'addon natif, précision réelle |
-| `validate_against_horizons` | `datetime`, `bodies` optionnel | écart de nos positions vs JPL Horizons (NASA) en secondes d'arc — réseau requis |
+| `get_astrocartography` | `datetime` (ISO UTC) | planetary MC/IC lines + parans (crossings) |
+| `get_life_path` | `date` (YYYY-MM-DD) | life-path number (numerology) |
+| `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
+| `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds — network required |
 
-*(swisseph)* = nécessite l'addon natif Swiss Ephemeris ; renvoie `null` en repli AstraCore.
+*(swisseph)* = requires the native Swiss Ephemeris addon; returns `null` on the AstraCore fallback.
 
-## Précision
+## Precision
 
-Sous [Swiss Ephemeris](https://www.astro.com/swisseph/), les positions
-correspondent à la référence mondiale **JPL Horizons (NASA)** à moins d'une
-seconde d'arc (mesuré au 2026-07-19) :
+Under [Swiss Ephemeris](https://www.astro.com/swisseph/), positions match the
+world reference **JPL Horizons (NASA)** to under one arcsecond (measured
+2026-07-19):
 
-| Corps | Écart vs NASA |
+| Body | Difference vs NASA |
 |---|---|
-| Soleil | 0,2″ |
-| Lune | 1,5″ |
-| Jupiter | 0,1″ |
-| Pluton | 0,4″ |
+| Sun | 0.2″ |
+| Moon | 1.5″ |
+| Jupiter | 0.1″ |
+| Pluto | 0.4″ |
 
-Vérifiez-le vous-même avec l'outil `validate_against_horizons`.
+Check it yourself with the `validate_against_horizons` tool.
 
-## Deux moteurs
+## Two engines
 
-Le calcul est routé selon la variable `ASTRO_ENGINE` :
+Computation is routed by the `ASTRO_ENGINE` variable:
 
-- **`swisseph`** (par défaut) — Swiss Ephemeris, addon natif, précision
-  sub-arcseconde. Se compile automatiquement là où une chaîne de build C++ est
-  présente (Linux, macOS, la plupart des serveurs).
-- **`astracore`** — moteur maison pur TypeScript (VSOP/Meeus), **sans binaire
-  natif**. Utilisé en repli automatique quand `swisseph` n'a pas pu être compilé
-  (fréquent sous Windows). Soleil et Lune restent précis&nbsp;; les planètes
-  externes dérivent de quelques minutes d'arc.
+- **`swisseph`** (default) — Swiss Ephemeris, native addon, sub-arcsecond
+  precision. Compiles automatically wherever a C++ build chain is present
+  (Linux, macOS, most servers).
+- **`astracore`** — in-house pure-TypeScript engine (VSOP/Meeus), **no native
+  binary**. Used as an automatic fallback when `swisseph` couldn't be compiled
+  (common on Windows). Sun and Moon stay accurate; outer planets drift by a few
+  arcminutes.
 
-Pour forcer un moteur : `ASTRO_ENGINE=swisseph` ou `ASTRO_ENGINE=astracore`.
+To force an engine: `ASTRO_ENGINE=swisseph` or `ASTRO_ENGINE=astracore`.
 
-## Confidentialité
+## Privacy
 
-Le serveur tourne **sur votre machine** : vos données de naissance ne sont
-envoyées nulle part. Seul `validate_against_horizons` effectue une requête
-sortante (vers l'API publique de la NASA).
+The server runs **on your machine**: your birth data is sent nowhere. Only
+`validate_against_horizons` makes an outbound request (to NASA's public API).
 
-## Prérequis
+## Requirements
 
 - Node.js ≥ 20.
-- Pour la précision maximale (`swisseph`) : une chaîne de build C++
-  (`python3`, `make`, un compilateur) sur la machine. Sinon, repli automatique
-  sur `astracore`, sans configuration.
+- For maximum precision (`swisseph`): a C++ build chain (`python3`, `make`, a
+  compiler) on the machine. Otherwise, automatic fallback to `astracore`, with
+  no configuration.
 
-## À propos
+## About
 
-Propulsé par le moteur d'astrologie de [Llmastro](https://llmastro.com). En
-savoir plus sur la précision et l'architecture :
-<https://llmastro.com/notre-moteur>.
+Powered by the astrology engine of [Llmastro](https://llmastro.com). Learn more
+about the precision and architecture: <https://llmastro.com/notre-moteur>.
 
-## Licence
+## License
 
-**Gratuit pour un usage non commercial** (personnel, recherche, éducation,
-organisations à but non lucratif) — sous licence
-[PolyForm Noncommercial 1.0.0](./LICENSE).
+**Free for non-commercial use** (personal, research, education, non-profit
+organizations) — under the
+[PolyForm Noncommercial 1.0.0](./LICENSE) license.
 
-**Usage commercial / professionnel : licence payante requise.** Pour l'obtenir,
-contactez KAIROSAST LTD via <https://llmastro.com/contact>.
+**Commercial / professional use: a paid license is required.** To obtain one,
+contact KAIROSAST LTD via <https://llmastro.com/contact>.
 
-À noter : la dépendance optionnelle `swisseph` (Swiss Ephemeris, Astrodienst) a
-sa propre licence (AGPL ou licence commerciale Swiss Ephemeris) et n'est pas
-couverte par la présente. Les usages professionnels doivent s'y conformer
-séparément.
+Note: the optional `swisseph` dependency (Swiss Ephemeris, Astrodienst) has its
+own license (AGPL or a commercial Swiss Ephemeris license) and is not covered by
+this one. Professional use must comply with it separately.
 
-## Développement
+## Development
 
-Ce dépôt est **autonome** : le moteur d'éphémérides est vendoré dans
-`vendor/ephemeris/` (source), et le build l'inline dans `dist/` via
+This repository is **self-contained**: the ephemeris engine is vendored in
+`vendor/ephemeris/` (source), and the build inlines it into `dist/` via
 [`tsup`](https://tsup.egoist.dev/).
 
 ```bash
-pnpm install          # ou npm install
-pnpm build            # bundle dist/index.js (moteur inliné)
-pnpm start            # lance le serveur MCP (stdio) en local
+pnpm install          # or npm install
+pnpm build            # bundles dist/index.js (engine inlined)
+pnpm start            # runs the MCP server (stdio) locally
 ```
 
-- Moteur par défaut : `swisseph` (précision sub-arcseconde) si l'addon natif
-  compile, sinon repli automatique `astracore` (pur TypeScript, sans binaire).
-  Forcer via `ASTRO_ENGINE=swisseph|astracore`.
-- Le moteur vendoré est un instantané de `@astro-platform/ephemeris`
-  (Llmastro) ; il est re-synchronisé manuellement.
+- Default engine: `swisseph` (sub-arcsecond precision) if the native addon
+  compiles, otherwise automatic fallback to `astracore` (pure TypeScript, no
+  binary). Force via `ASTRO_ENGINE=swisseph|astracore`.
+- The vendored engine is a snapshot of `@astro-platform/ephemeris` (Llmastro),
+  re-synced manually.
