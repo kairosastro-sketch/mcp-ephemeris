@@ -1,0 +1,67 @@
+{
+  "name": "@cosmosos/mcp-ephemeris",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Serveur MCP exposant des positions planétaires calculées côté serveur (Swiss Ephemeris) — validées contre JPL Horizons (NASA). Branchez n'importe quel LLM/agent au vrai ciel.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "astrology",
+    "ephemeris",
+    "swiss-ephemeris",
+    "astronomy",
+    "natal-chart",
+    "transits",
+    "llm",
+    "claude"
+  ],
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "homepage": "https://llmastro.com/notre-moteur",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kairosastro-sketch/mcp-ephemeris.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kairosastro-sketch/mcp-ephemeris/issues"
+  },
+  "bin": {
+    "cosmosos-mcp-ephemeris": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "prepublishOnly": "tsup"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "luxon": "^3.7.2",
+    "zod": "^3.23.8"
+  },
+  "optionalDependencies": {
+    "redis": "^6.0.0",
+    "swisseph": "^0.5.17"
+  },
+  "devDependencies": {
+    "@astro-platform/ephemeris": "file:vendor/ephemeris",
+    "@types/node": "^25.9.3",
+    "tsup": "^8.5.0",
+    "tsx": "^4.19.0",
+    "typescript": "^6.0.3"
+  }
+}

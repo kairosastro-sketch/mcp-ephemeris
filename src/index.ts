@@ -1,0 +1,708 @@
+// ============================================================
+// @cosmosos/mcp-ephemeris — serveur MCP « le vrai ciel pour votre IA »
+// ------------------------------------------------------------
+// Expose le moteur d'éphéméride llmastro (packages/ephemeris) comme
+// outils MCP, appelables par Claude Desktop / Cursor / MCP Inspector.
+//
+// ⚠️ Principe cardinal : le LLM ne calcule JAMAIS les positions.
+// Ce serveur est une façade sur des fonctions PURES du package
+// @astro-platform/ephemeris. Les positions sont calculées côté code,
+// et validables en direct contre JPL Horizons (NASA).
+//
+// Moteur : swisseph (précision sub-arcseconde) là où l'addon natif
+// compile, sinon repli AstraCore (VSOP/Meeus pur-TS, sans binaire).
+// ============================================================
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+
+import {
+  computeChartFromJD,
+  computeCurrentSky,
+  moonPhase,
+  allPositions,
+  computeAstrocartography,
+  calculateAspects,
+  computeSolarEclipseDetailsSwiss,
+  computeLunarEclipseDetailsSwiss,
+  findNextSolarEclipseSwiss,
+  findNextLunarEclipseSwiss,
+  computeLifePath,
+  localToUTC,
+  getActiveEngine,
+  getEngineDiagnostic,
+} from "@astro-platform/ephemeris";
+
+import {
+  SIGNS_FR,
+  dateToJd,
+  jdToDate,
+  signIdxOf,
+  n360,
+  JULIAN_YEAR,
+  bodyLongitude,
+  crossAspects,
+  toneSummary,
+  compositePositions,
+  findLongitudeReturn,
+  findIngresses,
+  findRetrogradeStations,
+} from "./astro-tools.js";
+
+// Défauts pour l'usage autonome (npx) : pas de Redis (aucune infra requise),
+// et fallback AstraCore autorisé si l'addon natif swisseph n'a pas pu être
+// compilé sur la machine de l'utilisateur. Un ASTRO_ENGINE explicite l'emporte.
+process.env["EPHEMERIS_DISABLE_REDIS"] ??= "1";
+process.env["ASTRO_ALLOW_FALLBACK"] ??= "true";
+
+// ── Helpers de formatage ───────────────────────────────────
+
+/** Parse un datetime ISO en Date UTC ; jette une erreur lisible si invalide. */
+function parseUtc(datetime: string): Date {
+  const d = new Date(datetime);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(`datetime invalide : "${datetime}" (attendu ISO 8601, ex. 2026-07-18T14:00:00Z)`);
+  }
+  return d;
+}
+
+/** Nom de signe FR depuis une longitude écliptique. */
+function signOf(lon: number): string | null {
+  return SIGNS_FR[signIdxOf(lon)] ?? null;
+}
+
+/** Formate un Record<string, PlanetPosition> en tableau lisible. */
+function formatPlanets(positions: Record<string, any>) {
+  return Object.values(positions).map((p) => ({
+    corps: p.key,
+    longitude: Number(p.longitude?.toFixed(4)),
+    signe: SIGNS_FR[p.signIdx] ?? null,
+    degreDansSigne: Number(p.degree?.toFixed(4)),
+    retrograde: p.retrograde ?? false,
+    ...(p.house != null ? { maison: p.house } : {}),
+  }));
+}
+
+/** Emballe n'importe quelle valeur en réponse MCP texte (JSON indenté). */
+function jsonResult(value: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+}
+
+// Schéma commun « naissance » (réutilisé par natal, transits, synastrie…).
+const BIRTH_SHAPE = {
+  date: z.string().describe("Date de naissance locale, format YYYY-MM-DD, ex. \"1990-05-21\"."),
+  time: z.string().describe("Heure de naissance locale, format HH:mm (24 h), ex. \"14:30\"."),
+  timezone: z.string().describe("Fuseau IANA du lieu de naissance, ex. \"Europe/Paris\"."),
+  latitude: z.number().min(-90).max(90).describe("Latitude en degrés décimaux (positif = Nord)."),
+  longitude: z.number().min(-180).max(180).describe("Longitude en degrés décimaux (positif = Est)."),
+};
+
+const BODY_ENUM = z.enum([
+  "sun", "moon", "mercury", "venus", "mars",
+  "jupiter", "saturn", "uranus", "neptune", "pluto",
+]);
+const RETRO_BODY_ENUM = z.enum([
+  "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto",
+]);
+
+// ── Serveur MCP ────────────────────────────────────────────
+
+const server = new McpServer({
+  name: "llmastro-ephemeris",
+  version: "0.2.0",
+});
+
+// ────────────────────────────────────────────────────────────
+// GROUPE 1 — Positions & ciel du moment
+// ────────────────────────────────────────────────────────────
+
+// Tool — positions planétaires à un instant donné
+server.tool(
+  "get_planet_positions",
+  "Positions écliptiques géocentriques de tous les corps (Soleil→Pluton, nœuds, Lilith) à un instant donné. " +
+    "Calculé côté serveur par le moteur d'éphéméride — jamais estimé par le modèle.",
+  {
+    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\". Sans fuseau, interprété en UTC."),
+  },
+  async ({ datetime }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      corps: formatPlanets(allPositions(jd)),
+    });
+  },
+);
+
+// Tool — phase de la Lune
+server.tool(
+  "get_moon_phase",
+  "Phase de la Lune (nom, illumination %, description) à un instant donné, dérivée de la position réelle Soleil/Lune.",
+  {
+    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+  },
+  async ({ datetime }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    const mp = moonPhase(jd);
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      phase: mp.phase,
+      emoji: mp.emoji,
+      illumination: Number((mp.illumination * 100).toFixed(1)) + " %",
+      description: mp.description,
+    });
+  },
+);
+
+// Tool — le ciel « maintenant » (transits du moment), pour un lieu
+server.tool(
+  "get_current_sky",
+  "Le ciel à l'instant présent (transits du moment) pour un lieu donné : positions en maisons + aspects.",
+  {
+    latitude: z.number().min(-90).max(90).describe("Latitude en degrés décimaux (positif = Nord)."),
+    longitude: z.number().min(-180).max(180).describe("Longitude en degrés décimaux (positif = Est)."),
+  },
+  async ({ latitude, longitude }) => {
+    const chart = computeCurrentSky(latitude, longitude);
+    return jsonResult({
+      instant: new Date().toISOString(),
+      jd: chart.JD,
+      moteur: getActiveEngine(),
+      retrogrades: chart.retrogrades,
+      phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
+      corps: formatPlanets(chart.planets),
+      aspects: chart.aspects,
+    });
+  },
+);
+
+// Tool — aspects majeurs+mineurs à un instant (grille natale sur le ciel)
+server.tool(
+  "get_aspects",
+  "Aspects (majeurs et mineurs) entre les planètes à un instant donné, avec orbe et tonalité. " +
+    "Grille d'aspects calculée par le moteur, pas estimée.",
+  {
+    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+  },
+  async ({ datetime }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      aspects: calculateAspects(allPositions(jd)),
+    });
+  },
+);
+
+// ────────────────────────────────────────────────────────────
+// GROUPE 2 — Thème natal & dérivés d'une naissance
+// ────────────────────────────────────────────────────────────
+
+// Tool — thème natal complet (avec choix zodiaque + système de maisons)
+server.tool(
+  "get_natal_chart",
+  "Thème natal complet : positions en maisons, aspects, ASC/MC, phase lunaire, Lots hermétiques. " +
+    "Prend une date/heure LOCALE + fuseau IANA + coordonnées. Zodiaque tropical (défaut) ou sidéral " +
+    "(Lahiri), et système de maisons au choix (Placidus par défaut).",
+  {
+    ...BIRTH_SHAPE,
+    zodiac: z.enum(["tropical", "sidereal"]).optional()
+      .describe("Zodiaque : \"tropical\" (défaut, occidental) ou \"sidereal\" (ayanamsa Lahiri)."),
+    houseSystem: z.enum(["placidus", "equal", "whole_sign", "koch", "porphyry", "regiomontanus", "campanus"]).optional()
+      .describe("Système de maisons (défaut \"placidus\"). Regiomontanus/Campanus/Koch exigent le moteur swisseph ; " +
+        "sinon repli Placidus signalé par le champ systemeMaisons retourné."),
+  },
+  async ({ date, time, timezone, latitude, longitude, zodiac, houseSystem }) => {
+    const { jdUT, utcISO, offsetMinutes } = localToUTC(date, time, timezone);
+    const opts: {
+      zodiac?: "tropical" | "sidereal";
+      houseSystem?: "placidus" | "equal" | "whole_sign" | "koch" | "porphyry" | "regiomontanus" | "campanus";
+    } = {};
+    if (zodiac) opts.zodiac = zodiac;
+    if (houseSystem) opts.houseSystem = houseSystem;
+    const chart = computeChartFromJD(jdUT, latitude, longitude, opts);
+    return jsonResult({
+      naissance: { date, time, timezone, latitude, longitude },
+      utcISO,
+      offsetMinutes,
+      jd: jdUT,
+      moteur: getActiveEngine(),
+      ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
+      milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
+      // systemeMaisons = ce qui a RÉELLEMENT été calculé (chart.houses.system).
+      // Diffère du demandé quand un système swiss-only (koch/regiomontanus/
+      // campanus) retombe sur Placidus en mode AstraCore — honnêteté explicite.
+      systemeMaisons: chart.houses.system,
+      systemeMaisonsDemande: chart.houseSystem,
+      zodiaque: chart.zodiac,
+      ayanamsa: chart.ayanamsa,
+      phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
+      retrogrades: chart.retrogrades,
+      corps: formatPlanets(chart.planets),
+      aspects: chart.aspects,
+      lotsHermetiques: chart.lots,
+    });
+  },
+);
+
+// Tool — transits du moment croisés au thème natal
+server.tool(
+  "get_transits",
+  "Transits croisés au thème natal : aspects entre les planètes qui transitent (aujourd'hui ou à une " +
+    "date donnée) et les planètes de naissance, triés par orbe. Le cœur des « prévisions ».",
+  {
+    ...BIRTH_SHAPE,
+    datetime: z.string().optional()
+      .describe("Instant du transit en ISO UTC (défaut : maintenant), ex. \"2026-07-19T09:00:00Z\"."),
+  },
+  async ({ date, time, timezone, latitude, longitude, datetime }) => {
+    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const natal = computeChartFromJD(natalJd, latitude, longitude).planets;
+    const transitDate = datetime ? parseUtc(datetime) : new Date();
+    const transit = allPositions(dateToJd(transitDate));
+    const aspects = crossAspects(transit, natal);
+    return jsonResult({
+      naissance: { date, time, timezone },
+      instantTransit: transitDate.toISOString(),
+      moteur: getActiveEngine(),
+      nbAspects: aspects.length,
+      aspects: aspects.map((a) => ({
+        planeteTransit: a.a, aspect: a.typeFr, symbole: a.symbol,
+        planeteNatale: a.b, orbe: a.orb, exact: a.exact,
+      })),
+    });
+  },
+);
+
+// Tool — synastrie (deux thèmes)
+server.tool(
+  "get_synastry",
+  "Synastrie : aspects inter-thèmes entre deux personnes (planètes A × planètes B), triés par orbe, " +
+    "avec un résumé harmonie/tension. Réutilise la table d'aspects canonique du moteur.",
+  {
+    personA: z.object(BIRTH_SHAPE).describe("Naissance de la personne A."),
+    personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
+  },
+  async ({ personA, personB }) => {
+    const a = computeChartFromJD(localToUTC(personA.date, personA.time, personA.timezone).jdUT, personA.latitude, personA.longitude).planets;
+    const b = computeChartFromJD(localToUTC(personB.date, personB.time, personB.timezone).jdUT, personB.latitude, personB.longitude).planets;
+    const aspects = crossAspects(a, b);
+    return jsonResult({
+      moteur: getActiveEngine(),
+      resume: toneSummary(aspects),
+      aspects: aspects.map((x) => ({
+        planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
+        planeteB: x.b, orbe: x.orb, exact: x.exact,
+      })),
+    });
+  },
+);
+
+// Tool — thème composite (mi-points de deux thèmes)
+server.tool(
+  "get_composite_chart",
+  "Thème composite par mi-points : pour chaque corps, le point milieu circulaire entre les deux thèmes " +
+    "(convention Robert Hand). Représente la relation elle-même.",
+  {
+    personA: z.object(BIRTH_SHAPE).describe("Naissance de la personne A."),
+    personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
+  },
+  async ({ personA, personB }) => {
+    const a = computeChartFromJD(localToUTC(personA.date, personA.time, personA.timezone).jdUT, personA.latitude, personA.longitude).planets;
+    const b = computeChartFromJD(localToUTC(personB.date, personB.time, personB.timezone).jdUT, personB.latitude, personB.longitude).planets;
+    return jsonResult({
+      moteur: getActiveEngine(),
+      corpsComposite: compositePositions(a, b).map((c) => ({
+        corps: c.corps, longitude: c.longitude, signe: SIGNS_FR[c.signIdx] ?? null,
+      })),
+    });
+  },
+);
+
+// Tool — progressions secondaires (« un jour = un an »)
+server.tool(
+  "get_secondary_progressions",
+  "Progressions secondaires (méthode « un jour après la naissance = une année de vie ») : positions " +
+    "planétaires progressées à une date cible. La Lune progressée (~1 signe / 2,5 ans) est la plus lue.",
+  {
+    ...BIRTH_SHAPE,
+    targetDate: z.string().describe("Date pour laquelle progresser le thème, format YYYY-MM-DD."),
+  },
+  async ({ date, time, timezone, latitude, longitude, targetDate }) => {
+    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const targetJd = dateToJd(parseUtc(targetDate + "T00:00:00Z"));
+    const ageYears = (targetJd - natalJd) / JULIAN_YEAR;
+    // Un jour après la naissance représente une année : on avance le JD natal
+    // d'autant de JOURS que d'années écoulées.
+    const progressedJd = natalJd + ageYears;
+    const prog = allPositions(progressedJd);
+    return jsonResult({
+      naissance: { date, time, timezone, latitude, longitude },
+      dateCible: targetDate,
+      ageAnnees: Number(ageYears.toFixed(2)),
+      jdProgresse: progressedJd,
+      moteur: getActiveEngine(),
+      note: "Positions progressées (jour = an). Les maisons progressées ne sont pas incluses (méthode variable selon l'école).",
+      corpsProgresses: formatPlanets(prog),
+    });
+  },
+);
+
+// Tool — retour solaire
+server.tool(
+  "get_solar_return",
+  "Retour solaire d'une année donnée : l'instant exact où le Soleil retrouve sa longitude natale, " +
+    "et le thème dressé à cet instant (pour le lieu de résidence si fourni, sinon lieu de naissance).",
+  {
+    ...BIRTH_SHAPE,
+    year: z.number().int().describe("Année du retour solaire, ex. 2026."),
+    returnLatitude: z.number().min(-90).max(90).optional().describe("Latitude du lieu au moment du retour (défaut : lieu de naissance)."),
+    returnLongitude: z.number().min(-180).max(180).optional().describe("Longitude du lieu au moment du retour (défaut : lieu de naissance)."),
+  },
+  async ({ date, time, timezone, latitude, longitude, year, returnLatitude, returnLongitude }) => {
+    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const natalSun = bodyLongitude("sun", natalJd);
+    if (natalSun == null) throw new Error("Soleil natal introuvable (moteur).");
+    const natalYear = Number(date.slice(0, 4));
+    const approx = natalJd + (year - natalYear) * JULIAN_YEAR;
+    const returnJd = findLongitudeReturn("sun", natalSun, approx - 5, approx + 5, 0.5);
+    if (returnJd == null) throw new Error(`Retour solaire ${year} introuvable dans la fenêtre calculée.`);
+    const lat = returnLatitude ?? latitude;
+    const lng = returnLongitude ?? longitude;
+    const chart = computeChartFromJD(returnJd, lat, lng);
+    return jsonResult({
+      naissance: { date, time, timezone },
+      annee: year,
+      lieuRetour: { latitude: lat, longitude: lng },
+      instantRetourUTC: jdToDate(returnJd).toISOString(),
+      jd: returnJd,
+      moteur: getActiveEngine(),
+      ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
+      milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
+      corps: formatPlanets(chart.planets),
+      aspects: chart.aspects,
+    });
+  },
+);
+
+// Tool — retour lunaire
+server.tool(
+  "get_lunar_return",
+  "Retour lunaire : le prochain instant, après une date de référence, où la Lune retrouve sa longitude " +
+    "natale (~tous les 27,3 jours), et le thème à cet instant.",
+  {
+    ...BIRTH_SHAPE,
+    after: z.string().optional().describe("Chercher le retour après cet instant ISO UTC (défaut : maintenant)."),
+  },
+  async ({ date, time, timezone, latitude, longitude, after }) => {
+    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const natalMoon = bodyLongitude("moon", natalJd);
+    if (natalMoon == null) throw new Error("Lune natale introuvable (moteur).");
+    const fromJd = dateToJd(after ? parseUtc(after) : new Date());
+    const returnJd = findLongitudeReturn("moon", natalMoon, fromJd, fromJd + 30, 0.25);
+    if (returnJd == null) throw new Error("Retour lunaire introuvable dans les 30 jours.");
+    const chart = computeChartFromJD(returnJd, latitude, longitude);
+    return jsonResult({
+      naissance: { date, time, timezone },
+      apres: jdToDate(fromJd).toISOString(),
+      instantRetourUTC: jdToDate(returnJd).toISOString(),
+      jd: returnJd,
+      moteur: getActiveEngine(),
+      ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
+      corps: formatPlanets(chart.planets),
+    });
+  },
+);
+
+// ────────────────────────────────────────────────────────────
+// GROUPE 3 — Événements célestes sur une période
+// ────────────────────────────────────────────────────────────
+
+// Tool — ingrès (changements de signe) d'un corps sur une plage
+server.tool(
+  "get_ingresses",
+  "Ingrès : dates auxquelles un corps change de signe sur une plage donnée (entrées/sorties de signe), " +
+    "robuste aux passages rétrogrades.",
+  {
+    body: BODY_ENUM.describe("Corps à suivre."),
+    start: z.string().describe("Début de la plage, ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
+    end: z.string().describe("Fin de la plage, ISO UTC. Plage max conseillée : quelques années."),
+  },
+  async ({ body, start, end }) => {
+    const j0 = dateToJd(parseUtc(start));
+    const j1 = dateToJd(parseUtc(end));
+    if (j1 <= j0) throw new Error("`end` doit être postérieur à `start`.");
+    const step = body === "moon" ? 0.25 : 1.0; // la Lune change de signe tous les ~2,3 j
+    const events = findIngresses(body, j0, j1, step);
+    return jsonResult({
+      corps: body,
+      plage: { start: parseUtc(start).toISOString(), end: parseUtc(end).toISOString() },
+      moteur: getActiveEngine(),
+      nbIngres: events.length,
+      ingres: events.map((e) => ({
+        dateUTC: jdToDate(e.jd).toISOString(),
+        deSigne: SIGNS_FR[e.deSigneIdx] ?? null,
+        versSigne: SIGNS_FR[e.versSigneIdx] ?? null,
+      })),
+    });
+  },
+);
+
+// Tool — fenêtres/stations de rétrogradation d'un corps sur une plage
+server.tool(
+  "get_retrograde_windows",
+  "Stations de rétrogradation : dates auxquelles un corps change de direction (station rétrograde ou " +
+    "directe) sur une plage donnée. Le Soleil et la Lune ne rétrogradent jamais.",
+  {
+    body: RETRO_BODY_ENUM.describe("Corps à suivre (Mercure→Pluton)."),
+    start: z.string().describe("Début de la plage, ISO UTC."),
+    end: z.string().describe("Fin de la plage, ISO UTC."),
+  },
+  async ({ body, start, end }) => {
+    const j0 = dateToJd(parseUtc(start));
+    const j1 = dateToJd(parseUtc(end));
+    if (j1 <= j0) throw new Error("`end` doit être postérieur à `start`.");
+    const stations = findRetrogradeStations(body, j0, j1, 0.5);
+    return jsonResult({
+      corps: body,
+      plage: { start: parseUtc(start).toISOString(), end: parseUtc(end).toISOString() },
+      moteur: getActiveEngine(),
+      nbStations: stations.length,
+      stations: stations.map((s) => ({
+        dateUTC: jdToDate(s.jd).toISOString(),
+        station: s.station === "retrograde" ? "rétrograde" : "directe",
+      })),
+    });
+  },
+);
+
+// Tool — détail d'une éclipse (magnitude, saros) à une date d'éclipse connue
+server.tool(
+  "get_eclipse_details",
+  "Détail d'une éclipse (magnitude, obscuration, type, série de Saros) pour une date d'éclipse connue. " +
+    "Nécessite le moteur swisseph (retourne null en mode AstraCore).",
+  {
+    datetime: z.string().describe("Instant de l'éclipse en ISO UTC, ex. \"2026-08-12T17:46:00Z\"."),
+    kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à détailler."),
+  },
+  async ({ datetime, kind }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    const details = kind === "solar"
+      ? computeSolarEclipseDetailsSwiss(jd)
+      : computeLunarEclipseDetailsSwiss(jd);
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      type: kind,
+      details,
+      note: details == null
+        ? "Détail indisponible : moteur AstraCore actif (swisseph requis) ou date sans éclipse. Passe en ASTRO_ENGINE=swisseph."
+        : undefined,
+    });
+  },
+);
+
+// Tool — prochaine (ou précédente) éclipse à partir d'une date
+server.tool(
+  "get_next_eclipse",
+  "Trouve la prochaine (ou précédente) éclipse solaire ou lunaire à partir d'une date : instant du " +
+    "maximum, type, et fenêtres de contact. Nécessite le moteur swisseph (retourne null en AstraCore).",
+  {
+    from: z.string().describe("Chercher à partir de cet instant ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
+    kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à chercher."),
+    backward: z.boolean().optional().describe("true = chercher la précédente au lieu de la prochaine (défaut false)."),
+  },
+  async ({ from, kind, backward }) => {
+    const jd = dateToJd(parseUtc(from));
+    const back = backward ?? false;
+    const ecl = kind === "solar"
+      ? findNextSolarEclipseSwiss(jd, back)
+      : findNextLunarEclipseSwiss(jd, back);
+    return jsonResult({
+      depuis: parseUtc(from).toISOString(),
+      sens: back ? "précédente" : "prochaine",
+      type: kind,
+      moteur: getActiveEngine(),
+      eclipse: ecl == null ? null : {
+        ...ecl,
+        maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
+      },
+      note: ecl == null
+        ? "Recherche indisponible : moteur AstraCore actif (swisseph requis). Passe en ASTRO_ENGINE=swisseph."
+        : undefined,
+    });
+  },
+);
+
+// ────────────────────────────────────────────────────────────
+// GROUPE 4 — Astrocartographie, numérologie, autorité, diagnostic
+// ────────────────────────────────────────────────────────────
+
+// Tool — astrocartographie : lignes planétaires + parans à un instant
+server.tool(
+  "get_astrocartography",
+  "Astrocartographie à un instant donné : pour chaque corps, les méridiens MC/IC et le nombre de points " +
+    "des courbes lever/coucher, plus les parans (croisements de lignes).",
+  {
+    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+  },
+  async ({ datetime }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    const acg = computeAstrocartography(jd);
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      lignes: acg.lines.map((l) => ({
+        corps: l.key,
+        meridienMC: Number(l.mcLng?.toFixed(4)),
+        meridienIC: Number(l.icLng?.toFixed(4)),
+        pointsLever: l.asc.length,
+        pointsCoucher: l.dsc.length,
+      })),
+      parans: acg.parans.map((p) => ({
+        corpsA: p.aKey, angleA: p.aAngle,
+        corpsB: p.bKey, angleB: p.bAngle,
+        latitude: Number(p.lat.toFixed(3)),
+        longitude: Number(p.lng.toFixed(3)),
+      })),
+    });
+  },
+);
+
+// Tool — numérologie chemin de vie (fait déterministe, pas une lecture LLM)
+server.tool(
+  "get_life_path",
+  "Nombre du chemin de vie (numérologie pythagoricienne) calculé depuis la date de naissance locale. " +
+    "Fait déterministe, jamais estimé par le modèle.",
+  {
+    date: z.string().describe("Date de naissance locale, format YYYY-MM-DD."),
+  },
+  async ({ date }) => {
+    return jsonResult({ date, cheminDeVie: computeLifePath(date) });
+  },
+);
+
+// Tool — diagnostic du moteur (transparence sur la précision réelle)
+server.tool(
+  "get_engine_diagnostic",
+  "Diagnostic du moteur de calcul : quel moteur est actif (swisseph sub-arcseconde vs AstraCore), " +
+    "si l'addon natif a chargé, et pourquoi. Utile pour vérifier la précision dont vous bénéficiez.",
+  {},
+  async () => {
+    return jsonResult({ moteur: getActiveEngine(), diagnostic: getEngineDiagnostic() });
+  },
+);
+
+// Tool — validation d'exactitude contre JPL Horizons (NASA)
+//
+// C'est l'angle « autorité prouvée » : on ne se contente pas de calculer, on
+// PROUVE que nos positions matchent la référence mondiale (JPL Horizons).
+const HORIZONS_API = "https://ssd.jpl.nasa.gov/api/horizons.api";
+const HORIZONS_CMD: Record<string, string> = {
+  sun: "10", moon: "301", mercury: "199", venus: "299", mars: "4",
+  jupiter: "5", saturn: "6", uranus: "7", neptune: "8", pluto: "9",
+};
+
+/** Longitude écliptique (deg) d'un corps à un JD UT, depuis JPL Horizons. */
+async function horizonsLongitude(command: string, jd: number): Promise<number> {
+  const params = new URLSearchParams({
+    format: "text", COMMAND: `'${command}'`, OBJ_DATA: "'NO'",
+    MAKE_EPHEM: "'YES'", EPHEM_TYPE: "'OBSERVER'", CENTER: "'500@399'",
+    TLIST: `'${jd}'`, TLIST_TYPE: "'JD'", QUANTITIES: "'31'",
+    CSV_FORMAT: "'YES'", ANG_FORMAT: "'DEG'",
+  });
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 400 * attempt));
+    const res = await fetch(`${HORIZONS_API}?${params}`);
+    if (res.status === 503 || res.status === 429) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+    if (!res.ok) throw new Error(`Horizons HTTP ${res.status} (COMMAND=${command})`);
+    const text = await res.text();
+    const block = text.split("$$SOE")[1]?.split("$$EOE")[0];
+    if (!block) throw new Error(`Bloc SOE/EOE absent (COMMAND=${command})`);
+    const cols = block.trim().split("\n")[0]!.split(",").map((s) => s.trim());
+    const lon = Number(cols[3]);
+    if (!Number.isFinite(lon)) throw new Error(`Longitude illisible (COMMAND=${command})`);
+    return lon;
+  }
+  throw new Error(`Horizons indisponible après 3 tentatives (COMMAND=${command}) : ${String(lastErr)}`);
+}
+
+/** Écart angulaire signé en secondes d'arc, ramené dans [-180°, 180°]. */
+function arcsecDelta(a: number, b: number): number {
+  let d = a - b;
+  d = ((d + 180) % 360 + 360) % 360 - 180;
+  return d * 3600;
+}
+
+server.tool(
+  "validate_against_horizons",
+  "Preuve d'exactitude : compare nos positions planétaires à la référence mondiale JPL Horizons (NASA) " +
+    "au même instant, et donne l'écart en secondes d'arc. Nécessite un accès réseau.",
+  {
+    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-19T00:00:00Z\"."),
+    bodies: z.array(BODY_ENUM).optional()
+      .describe("Sous-ensemble de corps à valider (défaut : les 10 classiques)."),
+  },
+  async ({ datetime, bodies }) => {
+    const jd = dateToJd(parseUtc(datetime));
+    const ours = allPositions(jd);
+    const keys = bodies ?? Object.keys(HORIZONS_CMD);
+    const rows = await Promise.all(
+      keys.map(async (k) => {
+        try {
+          const ref = await horizonsLongitude(HORIZONS_CMD[k]!, jd);
+          const mine = ours[k]?.longitude;
+          if (mine == null) return { corps: k, erreur: "absent de notre moteur" };
+          const ecart = arcsecDelta(mine, ref);
+          return {
+            corps: k,
+            notreLongitude: Number(mine.toFixed(5)),
+            horizonsLongitude: Number(ref.toFixed(5)),
+            ecartArcsec: Number(ecart.toFixed(1)),
+          };
+        } catch (e) {
+          return { corps: k, erreur: String((e as Error)?.message ?? e) };
+        }
+      }),
+    );
+    const ecarts = rows.map((r) => Math.abs((r as any).ecartArcsec)).filter((n) => Number.isFinite(n));
+    return jsonResult({
+      datetimeUTC: parseUtc(datetime).toISOString(),
+      jd,
+      moteur: getActiveEngine(),
+      source: "JPL Horizons (ssd.jpl.nasa.gov), quantité 31 — ObsEcLon géocentrique apparente",
+      resume: ecarts.length
+        ? {
+            ecartMaxArcsec: Number(Math.max(...ecarts).toFixed(1)),
+            ecartMoyenArcsec: Number((ecarts.reduce((a, b) => a + b, 0) / ecarts.length).toFixed(1)),
+          }
+        : null,
+      note: getActiveEngine() === "astracore"
+        ? "Mode AstraCore : petits écarts systématiques attendus (ΔT non appliqué, surtout sur la Lune). Passe en ASTRO_ENGINE=swisseph pour un match sub-arcseconde."
+        : "Mode swisseph : match attendu au niveau de la seconde d'arc.",
+      corps: rows,
+    });
+  },
+);
+
+// ── Démarrage (transport stdio) ────────────────────────────
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  // ⚠️ Ne RIEN écrire sur stdout : le protocole MCP l'utilise. Logs → stderr.
+  console.error(`[mcp-ephemeris] prêt · moteur actif = ${getActiveEngine()}`);
+}
+
+main().catch((err) => {
+  console.error("[mcp-ephemeris] échec au démarrage :", err);
+  process.exit(1);
+});
