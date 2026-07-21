@@ -1,6 +1,6 @@
 {
   "name": "@cosmosos/mcp-ephemeris",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Serveur MCP exposant des positions planétaires calculées côté serveur (Swiss Ephemeris) — validées contre JPL Horizons (NASA). Branchez n'importe quel LLM/agent au vrai ciel.",
   "keywords": [
