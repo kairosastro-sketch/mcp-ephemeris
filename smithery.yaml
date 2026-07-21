@@ -1,0 +1,10 @@
+# Smithery listing config for @cosmosos/mcp-ephemeris
+# Local stdio server, distributed on npm and run via npx.
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties: {}
+  commandFunction: |
+    (config) => ({ command: 'npx', args: ['-y', '@cosmosos/mcp-ephemeris'] })
