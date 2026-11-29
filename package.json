@@ -1,6 +1,6 @@
 {
   "name": "@cosmosos/mcp-ephemeris",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "mcpName": "io.github.kairosastro-sketch/mcp-ephemeris",
   "type": "module",
   "description": "MCP server exposing server-computed planetary positions (Swiss Ephemeris), validated against JPL Horizons (NASA). Plug any LLM/agent into the real sky: 19 astrology tools, never hallucinated.",
@@ -17,7 +17,7 @@
     "claude"
   ],
   "license": "PolyForm-Noncommercial-1.0.0",
-  "homepage": "https://llmastro.com/notre-moteur",
+  "homepage": "https://ludivin.com/notre-moteur",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kairosastro-sketch/mcp-ephemeris.git"

@@ -31,7 +31,12 @@ const PE: Record<string, OrbitalElement> = {
   uranus:  { L0: 314.055,    L1: 428.467,     p0: 173.005, p1: 4207,  e0: 0.04630, e1: -0.0000273, a: 19.1892, i: 0.773,  Om: 74.006  },
   neptune: { L0: 304.349,    L1: 218.486,     p0: 48.123,  p1: 5766,  e0: 0.00899, e1: 0.0000064,  a: 30.0699, i: 1.770,  Om: 131.784 },
   pluto:   { L0: 238.929,    L1: 145.208,     p0: 224.067, p1: 4223,  e0: 0.24883, e1: 0.00006,    a: 39.4821, i: 17.16,  Om: 110.303 },
-  chiron:  { L0: 209.39,     L1: 26098.35,    p0: 339.47,  p1: 5765,  e0: 0.3789,  e1: 0,          a: 13.648,  i: 6.93,   Om: 209.21  },
+  // ASTRACORE-CHIRON-V1 : éléments ajustés sur Swiss Ephemeris (seas_18,
+  // 1900-2100) : écart géocentrique rms 0,23°, max 0,66°. Les anciens
+  // (L1 ≈ 1 tour / 1,4 an, p0 = argument ω au lieu de ϖ = Ω + ω) plaçaient
+  // Chiron n'importe où. Hors 1900-2100 le modèle à deux corps dérive
+  // (rapprochements de Saturne et d'Uranus) : swisseph reste la référence.
+  chiron:  { L0: 216.330678, L1: 715.337064,  p0: 188.683207, p1: 6623.506, e0: 0.380547, e1: 0.00104, a: 13.651666, i: 6.920852, Om: 209.416551 },
 };
 
 // LILITH-V1 : Lilith (Mean Apogee) n'est PAS calculée par astro-engine

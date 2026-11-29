@@ -9,7 +9,7 @@ against JPL Horizons (NASA)** to under one arcsecond.
 > **Cardinal rule: the LLM never computes.** This server is a facade over an
 > ephemeris engine. The model interprets; the sky is a fact.
 
-*(Version française : <https://llmastro.com/notre-moteur>)*
+*(Version française : <https://ludivin.com/notre-moteur>)*
 
 ## Quick start (Claude Desktop)
 
@@ -18,7 +18,7 @@ Open **Settings → Developer → Edit Config**, then add:
 ```json
 {
   "mcpServers": {
-    "llmastro": {
+    "ludivin": {
       "command": "npx",
       "args": ["-y", "@cosmosos/mcp-ephemeris"]
     }
@@ -30,7 +30,7 @@ Fully quit Claude Desktop (system tray) and relaunch it. Then ask:
 *"What's the moon phase today?"* — Claude calls the server and answers from
 genuinely computed positions.
 
-**Cursor / Windsurf / others**: add the same `llmastro` entry
+**Cursor / Windsurf / others**: add the same `ludivin` entry
 (`command: npx`, `args: ["-y", "@cosmosos/mcp-ephemeris"]`) to your client's MCP
 configuration.
 
@@ -118,8 +118,8 @@ The server runs **on your machine**: your birth data is sent nowhere. Only
 
 ## About
 
-Powered by the astrology engine of [Llmastro](https://llmastro.com). Learn more
-about the precision and architecture: <https://llmastro.com/notre-moteur>.
+Powered by the astrology engine of [Ludivin](https://ludivin.com). Learn more
+about the precision and architecture: <https://ludivin.com/notre-moteur>.
 
 ## License
 
@@ -128,7 +128,7 @@ organizations) — under the
 [PolyForm Noncommercial 1.0.0](./LICENSE) license.
 
 **Commercial / professional use: a paid license is required.** To obtain one,
-contact KAIROSAST LTD via <https://llmastro.com/contact>.
+contact KAIROSAST LTD via <https://ludivin.com/contact>.
 
 Note: the optional `swisseph` dependency (Swiss Ephemeris, Astrodienst) has its
 own license (AGPL or a commercial Swiss Ephemeris license) and is not covered by
