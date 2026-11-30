@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.kairosastro-sketch/mcp-ephemeris",
+  "name": "com.ludivin/ephemeris",
   "description": "NASA-validated computed planetary positions for your AI: 19 astrology tools, never hallucinated.",
   "version": "0.2.4",
   "repository": {
