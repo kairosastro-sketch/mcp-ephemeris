@@ -26,10 +26,10 @@ import {
   allPositions,
   computeAstrocartography,
   calculateAspects,
-  computeSolarEclipseDetailsSwiss,
-  computeLunarEclipseDetailsSwiss,
-  findNextSolarEclipseSwiss,
-  findNextLunarEclipseSwiss,
+  computeSolarEclipseDetails,
+  computeLunarEclipseDetails,
+  findNextSolarEclipse,
+  findNextLunarEclipse,
   computeLifePath,
   localToUTC,
   getActiveEngine,
@@ -490,7 +490,7 @@ server.tool(
 server.tool(
   "get_eclipse_details",
   "Détail d'une éclipse (magnitude, obscuration, type, série de Saros) pour une date d'éclipse connue. " +
-    "Nécessite l'addon natif swisseph (retourne null sans lui).",
+    "Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
     datetime: z.string().describe("Instant de l'éclipse en ISO UTC, ex. \"2026-08-12T17:46:00Z\"."),
     kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à détailler."),
@@ -498,16 +498,16 @@ server.tool(
   async ({ datetime, kind }) => {
     const jd = dateToJd(parseUtc(datetime));
     const details = kind === "solar"
-      ? computeSolarEclipseDetailsSwiss(jd)
-      : computeLunarEclipseDetailsSwiss(jd);
+      ? computeSolarEclipseDetails(jd)
+      : computeLunarEclipseDetails(jd);
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       type: kind,
       details,
       note: details == null
-        ? "Détail indisponible : addon natif swisseph non installé (requis pour les éclipses) ou date sans éclipse."
+        ? "Détail indisponible : date sans éclipse, ou hors 1850-2150 sans l'addon swisseph."
         : undefined,
     });
   },
@@ -517,7 +517,7 @@ server.tool(
 server.tool(
   "get_next_eclipse",
   "Trouve la prochaine (ou précédente) éclipse solaire ou lunaire à partir d'une date : instant du " +
-    "maximum, type, et fenêtres de contact. Nécessite l'addon natif swisseph (retourne null sans lui).",
+    "maximum, type, et fenêtres de contact. Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
     from: z.string().describe("Chercher à partir de cet instant ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
     kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à chercher."),
@@ -527,19 +527,19 @@ server.tool(
     const jd = dateToJd(parseUtc(from));
     const back = backward ?? false;
     const ecl = kind === "solar"
-      ? findNextSolarEclipseSwiss(jd, back)
-      : findNextLunarEclipseSwiss(jd, back);
+      ? findNextSolarEclipse(jd, back)
+      : findNextLunarEclipse(jd, back);
     return jsonResult({
       depuis: parseUtc(from).toISOString(),
       sens: back ? "précédente" : "prochaine",
       type: kind,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       eclipse: ecl == null ? null : {
         ...ecl,
         maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
       },
       note: ecl == null
-        ? "Recherche indisponible : addon natif swisseph non installé (requis pour les éclipses)."
+        ? "Recherche indisponible : hors 1850-2150 sans l'addon swisseph."
         : undefined,
     });
   },

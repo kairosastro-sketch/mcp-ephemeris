@@ -14,7 +14,10 @@
 //     Cérès, Pallas, Junon, Vesta (petits corps ajustés sur JPL Horizons) ;
 //   - nœuds moyens et Lilith moyenne : formules analytiques de Chapront
 //     (Meeus ch. 47), apogée projeté sur l'écliptique, équinoxe vrai ;
-//   - Lilith vraie : apogée osculateur tiré de l'état DE440 de la Lune ;
+//   - Lilith vraie et nœud vrai : apogée et nœud osculateurs tirés de
+//     l'état DE440 de la Lune (nœud vrai hors des positions courantes) ;
+//   - éclipses de Soleil et de Lune (de440/eclipses.ts) : recherche, type,
+//     magnitude, contacts, Saros — conformes au canon NASA ;
 //   - positions équatoriales (astrocartographie), phase lunaire ;
 //   - maisons : Placidus, Koch, Regiomontanus, Campanus, Porphyre, égales,
 //     signes entiers et Vertex, conformes à swisseph (< 0,2″).
@@ -41,9 +44,13 @@ import {
   NAIF, apparentEcliptic, apparentEquatorial, nutationLongitude, toEclipticOfDate, trueObliquity, type Ephemeris,
 } from "./de440/apparent.js";
 import { loadCompactFile } from "./de440/compact.js";
-import { osculatingApogeeIcrf } from "./de440/lunar.js";
+import { lunarAngularMomentumIcrf, osculatingApogeeIcrf } from "./de440/lunar.js";
 import { deltaT } from "./de440/deltat.js";
 import { housesDe440 } from "./de440/houses.js";
+import {
+  findNextLunarEclipse, findNextSolarEclipse, lunarEclipseDetails, solarEclipseDetails,
+  type LunarEclipseDetails, type NextLunarEclipse, type NextSolarEclipse, type SolarEclipseDetails,
+} from "./de440/eclipses.js";
 
 const DATA_FILE = "de440-1850-2150.leph";
 
@@ -159,8 +166,20 @@ const BODY_KEYS = [
 /** Demi-pas de la dérivée centrée (jours) : vitesse instantanée, comme swisseph. */
 const H = 0.01;
 
+/**
+ * Nœud vrai : nœud ascendant de l'orbite osculatrice de la Lune sur
+ * l'écliptique vraie de date. h exprimé dans ce repère, le nœud est dans
+ * la direction ẑ × h = (−h_y, h_x, 0). Vérifié contre les éléments
+ * osculateurs de JPL Horizons (< 0,1″).
+ */
+function trueNodeTT(jdTT: number): number {
+  const [hx, hy] = toEclipticOfDate(lunarAngularMomentumIcrf(eph(), jdTT), jdTT);
+  return n360(Math.atan2(hx, -hy) * 180 / Math.PI);
+}
+
 function lonAt(key: string, jdTT: number): number {
   if (key === "northNode") return meanNodeTT(jdTT);
+  if (key === "trueNode") return trueNodeTT(jdTT);
   if (key === "lilith") return meanApogeeTT(jdTT);
   if (key === "lilithTrue") return trueApogeeTT(jdTT);
   return apparentEcliptic(eph(), NAIF[key]!, jdTT).lon;
@@ -203,6 +222,21 @@ export function allPositionsDe440(JD: number): Record<string, PlanetPosition> {
   };
   return out;
 }
+
+/**
+ * Nœud nord vrai (osculateur), longitude et vitesse, pour un JD UT. Hors
+ * des positions courantes : le thème garde le nœud moyen, comme swisseph.
+ */
+export function trueNodeDe440(JD: number): PlanetPosition {
+  return position("trueNode", JD + deltaT(JD) / 86400);
+}
+
+// Éclipses (de440/eclipses.ts). JD UT ; une recherche qui sortirait du
+// fichier (au-delà de 2150) lève une erreur, que le routeur rattrape.
+export function solarEclipseDetailsDe440(JD: number): SolarEclipseDetails | null { return solarEclipseDetails(eph(), JD); }
+export function lunarEclipseDetailsDe440(JD: number): LunarEclipseDetails | null { return lunarEclipseDetails(eph(), JD); }
+export function findNextSolarEclipseDe440(JD: number, backward = false): NextSolarEclipse | null { return findNextSolarEclipse(eph(), JD, backward); }
+export function findNextLunarEclipseDe440(JD: number, backward = false): NextLunarEclipse | null { return findNextLunarEclipse(eph(), JD, backward); }
 
 export function isRetrogradeDe440(key: string, JD: number): boolean {
   if (key === "southNode") key = "northNode";

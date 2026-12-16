@@ -71,6 +71,15 @@ import {
   ensureSwissephLoaded,
   isSwissephLoaded,
   getSwissephLoadError,
+  trueNodeSwiss,
+  computeSolarEclipseDetailsSwiss,
+  computeLunarEclipseDetailsSwiss,
+  findNextSolarEclipseSwiss,
+  findNextLunarEclipseSwiss,
+  type SolarEclipseDetails,
+  type LunarEclipseDetails,
+  type NextSolarEclipse,
+  type NextLunarEclipse,
 } from "./swiss-engine.js";
 
 // DE440-ENGINE-V1 : moteur JPL DE440 (opt-in ASTRO_ENGINE=de440).
@@ -84,6 +93,11 @@ import {
   isDe440Loaded,
   getDe440LoadError,
   de440Covers,
+  trueNodeDe440,
+  solarEclipseDetailsDe440,
+  lunarEclipseDetailsDe440,
+  findNextSolarEclipseDe440,
+  findNextLunarEclipseDe440,
 } from "./de440-engine.js";
 
 // ──────────────────────────────────────────────────────────
@@ -382,6 +396,48 @@ export function moonPhase(JD: number): MoonPhase {
   return engine === "swisseph"
     ? moonPhaseSwiss(JD)
     : moonPhaseAstra(JD);
+}
+
+// ──────────────────────────────────────────────────────────
+// DE440-ENGINE-V1 — nœud vrai et éclipses, routés
+// ------------------------------------------------------------
+// Sous de440 (dans 1850-2150) : calcul JPL ; sinon swisseph, et null sans
+// lui (AstraCore ne calcule ni l'un ni les autres). Pas de garde-fou prod
+// ici : ces fonctions rendaient déjà null en mode AstraCore.
+// ──────────────────────────────────────────────────────────
+
+function onDe440(JD: number): boolean {
+  return resolveEngine() === "de440" && de440Covers(JD);
+}
+
+/** Calcul DE440, ou undefined si la recherche sort du fichier (fin 2150). */
+function tryDe440<T>(f: () => T): T | undefined {
+  try { return f(); } catch { return undefined; }
+}
+
+/** Nœud nord vrai (osculateur), ou null si aucun moteur ne le fournit. */
+export function computeTrueNode(JD: number): PlanetPosition | null {
+  return onDe440(JD) ? trueNodeDe440(JD) : trueNodeSwiss(JD);
+}
+
+export function computeSolarEclipseDetails(JD: number): SolarEclipseDetails | null {
+  const r = onDe440(JD) ? tryDe440(() => solarEclipseDetailsDe440(JD)) : undefined;
+  return r !== undefined ? r : computeSolarEclipseDetailsSwiss(JD);
+}
+
+export function computeLunarEclipseDetails(JD: number): LunarEclipseDetails | null {
+  const r = onDe440(JD) ? tryDe440(() => lunarEclipseDetailsDe440(JD)) : undefined;
+  return r !== undefined ? r : computeLunarEclipseDetailsSwiss(JD);
+}
+
+export function findNextSolarEclipse(JD: number, backward = false): NextSolarEclipse | null {
+  const r = onDe440(JD) ? tryDe440(() => findNextSolarEclipseDe440(JD, backward)) : undefined;
+  return r !== undefined ? r : findNextSolarEclipseSwiss(JD, backward);
+}
+
+export function findNextLunarEclipse(JD: number, backward = false): NextLunarEclipse | null {
+  const r = onDe440(JD) ? tryDe440(() => findNextLunarEclipseDe440(JD, backward)) : undefined;
+  return r !== undefined ? r : findNextLunarEclipseSwiss(JD, backward);
 }
 
 /**

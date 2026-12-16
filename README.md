@@ -73,7 +73,7 @@ configuration.
 | `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
 | `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds — network required |
 
-*(swisseph)* = requires the optional native Swiss Ephemeris addon; returns `null` without it.
+*(swisseph)* = computed by `de440` for 1850-2150; outside that range, requires the optional Swiss Ephemeris addon (returns `null` without it).
 
 ## Precision
 
@@ -96,7 +96,11 @@ the light-deflection model). Points that are
 not bodies were checked separately: true Lilith (osculating lunar apogee)
 matches Horizons' osculating elements to < 0.05″; mean node and mean Lilith
 match Swiss Ephemeris to < 1″; house cusps (Placidus, Koch, Regiomontanus,
-Campanus, Porphyry) match Swiss Ephemeris to < 0.2″.
+Campanus, Porphyry) match Swiss Ephemeris to < 0.2″. Eclipses: over
+1850-2149, every lunar eclipse and 681 of 682 solar eclipses of NASA's Five
+Millennium Canon are found (the missing one grazes the South Pole at
+magnitude 0.0013), none invented, with the same type, Saros series and member;
+greatest eclipse within 0.6 s (solar) and 3 s (lunar).
 
 Check it yourself with the `validate_against_horizons` tool.
 
@@ -107,8 +111,7 @@ Computation is routed by the `ASTRO_ENGINE` variable:
 - **`de440`** (default) — JPL DE440 in pure TypeScript, data file shipped in
   the package (1.9 MB), covers **1850-2150**. Works everywhere Node runs.
 - **`swisseph`** — Swiss Ephemeris (Moshier mode), optional native addon,
-  arcsecond-level precision. Used for dates outside 1850-2150 when installed,
-  and for eclipse tools.
+  arcsecond-level precision. Used for dates outside 1850-2150 when installed.
 - **`astracore`** — in-house pure-TypeScript engine (VSOP/Meeus), last-resort
   fallback. **Not precise**: planets can be off by around a degree (several
   degrees for Mars), which can flip a sign near a cusp.
@@ -125,8 +128,8 @@ The server runs **on your machine**: your birth data is sent nowhere. Only
 ## Requirements
 
 - Node.js ≥ 20.
-- Nothing else for 1850-2150. For other dates and for eclipses, the optional
-  `swisseph` addon needs a C++ build chain (`python3`, `make`, a compiler).
+- Nothing else for 1850-2150. For other dates, the optional `swisseph` addon
+  needs a C++ build chain (`python3`, `make`, a compiler).
 
 ## About
 

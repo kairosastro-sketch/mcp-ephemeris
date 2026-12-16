@@ -25,3 +25,16 @@ export function osculatingApogeeIcrf(eph: Ephemeris, jdTT: number): [number, num
   const rv = r[0]! * v[0]! + r[1]! * v[1]! + r[2]! * v[2]!;
   return [0, 1, 2].map(i => -((v2 - GM_EARTH_MOON / rn) * r[i]! - rv * v[i]!)) as [number, number, number];
 }
+
+/**
+ * Moment cinétique h = r × v de l'orbite géocentrique de la Lune (ICRF).
+ * Le nœud ascendant osculateur (nœud vrai) est dans la direction ẑ × h,
+ * ẑ étant le pôle de l'écliptique choisie.
+ */
+export function lunarAngularMomentumIcrf(eph: Ephemeris, jdTT: number): [number, number, number] {
+  const et = (jdTT - 2451545) * 86400;
+  const moon = eph.barycentric(301, et), earth = eph.barycentric(399, et);
+  const r = [0, 1, 2].map(i => moon.p[i]! - earth.p[i]!);
+  const v = [0, 1, 2].map(i => moon.v[i]! - earth.v[i]!);
+  return [r[1]! * v[2]! - r[2]! * v[1]!, r[2]! * v[0]! - r[0]! * v[2]!, r[0]! * v[1]! - r[1]! * v[0]!];
+}

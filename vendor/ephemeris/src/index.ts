@@ -18,6 +18,12 @@ export {
   jdNow,                   // ✦ JD UT « maintenant »
   getActiveEngine,
   getEngineAt,
+  // DE440-ENGINE-V1 : nœud vrai et éclipses routés (de440 → swisseph)
+  computeTrueNode,
+  computeSolarEclipseDetails,
+  computeLunarEclipseDetails,
+  findNextSolarEclipse,
+  findNextLunarEclipse,
   getEngineDiagnostic,
   // EPHEMERIS-JD-MEMO-V1 — pilotage du memo de allPositions.
   // `clear` sert aussi hors tests (changement de config à chaud) ;

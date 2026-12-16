@@ -558,6 +558,19 @@ export function getPlanetLongitudeSwiss(JD: number, planetKey: keyof PlanetIplMa
  * `longitudeSpeed` (flag SEFLG_SPEED). Pas de biais de station — contrairement
  * à la différence finie d'AstraCore. Retourne false pour un corps hors mapping.
  */
+/** DE440-ENGINE-V1 : nœud nord vrai (SE_TRUE_NODE, Moshier), null si swisseph absent. */
+export function trueNodeSwiss(JD: number): PlanetPosition | null {
+  if (!loadSwisseph()) return null;
+  const r = _swe.swe_calc_ut(JD, _swe.SE_TRUE_NODE, _swe.SEFLG_MOSEPH | _swe.SEFLG_SPEED);
+  if (!r || typeof r !== "object" || ("error" in r && r.error)) return null;
+  const lon = n360(r.longitude);
+  const speed = typeof r.longitudeSpeed === "number" ? r.longitudeSpeed : undefined;
+  return {
+    key: "trueNode", longitude: lon, signIdx: Math.floor(lon / 30), degree: lon % 30,
+    retrograde: (speed ?? 0) < 0, ...(speed !== undefined ? { speed } : {}),
+  };
+}
+
 export function isRetrogradeSwiss(key: string, JD: number): boolean {
   if (!loadSwisseph()) throw new Error("swisseph not loaded");
   const code = (getPlanetIpl() as unknown as Record<string, number>)[key];
