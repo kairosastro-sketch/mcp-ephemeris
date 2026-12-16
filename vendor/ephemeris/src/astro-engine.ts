@@ -383,7 +383,8 @@ export interface ChartResult {
   /** POINTS-ARABES-V1 : les 7 Lots hermétiques (Paulus Alexandrinus). */
   lots:       HermeticLots;
   /** C2-FIX : moteur réel ayant produit le thème ("meeus" = AstraCore). */
-  source:     "meeus" | "swiss";
+  // DE440-ENGINE-V1 : "de440" = éphémérides JPL (de440-engine.ts).
+  source:     "meeus" | "swiss" | "de440";
 }
 
 export interface ChartOptions {

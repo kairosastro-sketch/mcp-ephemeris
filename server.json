@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.ludivin/ephemeris",
   "description": "NASA-validated computed planetary positions for your AI: 19 astrology tools, never hallucinated.",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "repository": {
     "url": "https://github.com/kairosastro-sketch/mcp-ephemeris",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cosmosos/mcp-ephemeris",
-      "version": "0.2.4",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       }

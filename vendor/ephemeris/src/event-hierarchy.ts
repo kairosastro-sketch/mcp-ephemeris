@@ -85,6 +85,12 @@ export interface CelestialEventInput {
   orbDeg?: number;        // exactitude (aspects) / proxy temporel (datés)
   phase?: Phase;
   label?: string;         // libellé humain (facultatif, transporté tel quel)
+  variant?: string;       // nuance du type, transportée telle quelle et
+                          // indépendante de la locale : "retrograde" | "direct"
+                          // (stations), "new" | "full" | … (lunaisons).
+  date?: string;          // "YYYY-MM-DD" de l'événement daté (ingrès, station,
+                          // lunaison, éclipse) — transporté tel quel, sert à
+                          // l'affichage (« depuis le 13 juillet »).
 }
 
 export interface RankContext {

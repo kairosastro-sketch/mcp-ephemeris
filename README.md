@@ -2,9 +2,9 @@
 
 **The real sky, for your AI.** An [MCP](https://modelcontextprotocol.io) server
 that gives any assistant (Claude, Cursor, agents) **computed planetary
-positions** — never guessed — powered by the
-[Swiss Ephemeris](https://www.astro.com/swisseph/) engine, and **validated
-against JPL Horizons (NASA)** to under one arcsecond.
+positions** — never guessed — computed from **NASA JPL's DE440 planetary
+ephemeris** in pure TypeScript (no native addon, nothing to compile), and
+**validated against JPL Horizons** to ~0.2 arcsecond.
 
 > **Cardinal rule: the LLM never computes.** This server is a facade over an
 > ephemeris engine. The model interprets; the sky is a fact.
@@ -73,36 +73,49 @@ configuration.
 | `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
 | `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds — network required |
 
-*(swisseph)* = requires the native Swiss Ephemeris addon; returns `null` on the AstraCore fallback.
+*(swisseph)* = requires the optional native Swiss Ephemeris addon; returns `null` without it.
 
 ## Precision
 
-Under [Swiss Ephemeris](https://www.astro.com/swisseph/), positions match the
-world reference **JPL Horizons (NASA)** to under one arcsecond (measured
-2026-07-19):
+The default `de440` engine reads a compact re-fit of **JPL DE440** (the
+planetary ephemeris NASA uses for spacecraft navigation) and applies the same
+reduction as JPL Horizons: light time, solar light deflection, aberration,
+IAU 2006 precession and IAU 2000B nutation. Measured against Horizons
+(apparent geocentric ecliptic longitude, one position every 30 days,
+1850-2149, 2026-12-16):
 
-| Body | Difference vs NASA |
-|---|---|
-| Sun | 0.2″ |
-| Moon | 1.5″ |
-| Jupiter | 0.1″ |
-| Pluto | 0.4″ |
+| Body | rms | max |
+|---|---|---|
+| Moon | 0.19″ | 0.37″ |
+| Mars | 0.19″ | 1.7″ |
+| Neptune | 0.14″ | 0.27″ |
+| All bodies, incl. Chiron, Ceres, Pallas, Juno, Vesta | 0.19″ | 4″ |
+
+The few peaks above 1″ all occur within 0.25° of the Sun (small difference in
+the light-deflection model). Points that are
+not bodies were checked separately: true Lilith (osculating lunar apogee)
+matches Horizons' osculating elements to < 0.05″; mean node and mean Lilith
+match Swiss Ephemeris to < 1″; house cusps (Placidus, Koch, Regiomontanus,
+Campanus, Porphyry) match Swiss Ephemeris to < 0.2″.
 
 Check it yourself with the `validate_against_horizons` tool.
 
-## Two engines
+## Engines
 
 Computation is routed by the `ASTRO_ENGINE` variable:
 
-- **`swisseph`** (default) — Swiss Ephemeris, native addon, sub-arcsecond
-  precision. Compiles automatically wherever a C++ build chain is present
-  (Linux, macOS, most servers).
-- **`astracore`** — in-house pure-TypeScript engine (VSOP/Meeus), **no native
-  binary**. Used as an automatic fallback when `swisseph` couldn't be compiled
-  (common on Windows). Sun and Moon stay accurate; outer planets drift by a few
-  arcminutes.
+- **`de440`** (default) — JPL DE440 in pure TypeScript, data file shipped in
+  the package (1.9 MB), covers **1850-2150**. Works everywhere Node runs.
+- **`swisseph`** — Swiss Ephemeris (Moshier mode), optional native addon,
+  arcsecond-level precision. Used for dates outside 1850-2150 when installed,
+  and for eclipse tools.
+- **`astracore`** — in-house pure-TypeScript engine (VSOP/Meeus), last-resort
+  fallback. **Not precise**: planets can be off by around a degree (several
+  degrees for Mars), which can flip a sign near a cusp.
 
-To force an engine: `ASTRO_ENGINE=swisseph` or `ASTRO_ENGINE=astracore`.
+Outside 1850-2150, `de440` hands over to `swisseph` if installed, otherwise to
+`astracore`; the `moteur` field of each answer names the engine that actually
+computed it. To force an engine: `ASTRO_ENGINE=de440|swisseph|astracore`.
 
 ## Privacy
 
@@ -112,9 +125,8 @@ The server runs **on your machine**: your birth data is sent nowhere. Only
 ## Requirements
 
 - Node.js ≥ 20.
-- For maximum precision (`swisseph`): a C++ build chain (`python3`, `make`, a
-  compiler) on the machine. Otherwise, automatic fallback to `astracore`, with
-  no configuration.
+- Nothing else for 1850-2150. For other dates and for eclipses, the optional
+  `swisseph` addon needs a C++ build chain (`python3`, `make`, a compiler).
 
 ## About
 
@@ -134,6 +146,9 @@ Note: the optional `swisseph` dependency (Swiss Ephemeris, Astrodienst) has its
 own license (AGPL or a commercial Swiss Ephemeris license) and is not covered by
 this one. Professional use must comply with it separately.
 
+Third-party notices (JPL DE440 / Horizons data, ERFA BSD license) are in
+[`NOTICE`](./NOTICE).
+
 ## Development
 
 This repository is **self-contained**: the ephemeris engine is vendored in
@@ -146,8 +161,7 @@ pnpm build            # bundles dist/index.js (engine inlined)
 pnpm start            # runs the MCP server (stdio) locally
 ```
 
-- Default engine: `swisseph` (sub-arcsecond precision) if the native addon
-  compiles, otherwise automatic fallback to `astracore` (pure TypeScript, no
-  binary). Force via `ASTRO_ENGINE=swisseph|astracore`.
+- Default engine: `de440` (data file in `data/`, located next to `dist/`).
+  Force via `ASTRO_ENGINE=de440|swisseph|astracore`.
 - The vendored engine is a snapshot of `@astro-platform/ephemeris` (Llmastro),
   re-synced manually.

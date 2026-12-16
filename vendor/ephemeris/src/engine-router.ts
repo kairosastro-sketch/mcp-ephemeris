@@ -73,11 +73,24 @@ import {
   getSwissephLoadError,
 } from "./swiss-engine.js";
 
+// DE440-ENGINE-V1 : moteur JPL DE440 (opt-in ASTRO_ENGINE=de440).
+import {
+  computeChartFromJDDe440,
+  allPositionsDe440,
+  isRetrogradeDe440,
+  moonPhaseDe440,
+  equatorialPositionsDe440,
+  ensureDe440Loaded,
+  isDe440Loaded,
+  getDe440LoadError,
+  de440Covers,
+} from "./de440-engine.js";
+
 // ──────────────────────────────────────────────────────────
 // Résolution du moteur (une seule fois)
 // ──────────────────────────────────────────────────────────
 
-export type AstroEngineName = "swisseph" | "astracore";
+export type AstroEngineName = "swisseph" | "astracore" | "de440";
 
 let _activeEngine: AstroEngineName | null = null;
 let _resolutionLog: string | null = null;
@@ -91,6 +104,17 @@ function resolveEngine(): AstroEngineName {
     _activeEngine = "astracore";
     _resolutionLog = "ASTRO_ENGINE=astracore (explicite)";
     return _activeEngine;
+  }
+
+  // DE440-ENGINE-V1 : éphémérides JPL. Si le fichier compact manque, on
+  // poursuit la résolution habituelle (swisseph, puis garde-fou prod).
+  if (requested === "de440") {
+    if (ensureDe440Loaded()) {
+      _activeEngine = "de440";
+      _resolutionLog = "ASTRO_ENGINE=de440 → éphémérides JPL chargées OK";
+      return _activeEngine;
+    }
+    console.warn(`[ephemeris/router] ASTRO_ENGINE=de440 mais fichier indisponible (${getDe440LoadError()}) — résolution swisseph`);
   }
 
   // Par défaut ou "swisseph" : on tente swisseph
@@ -141,6 +165,35 @@ export function getActiveEngine(): AstroEngineName {
 }
 
 /**
+ * DE440-ENGINE-V1 : moteur effectif pour un JD donné. Le fichier DE440 ne
+ * couvre que 1850-2150 ; hors de cette période on rend la main à swisseph,
+ * ou à AstraCore avec le même garde-fou prod que resolveEngine().
+ */
+function engineAt(JD: number): AstroEngineName {
+  const engine = resolveEngine();
+  if (engine !== "de440" || de440Covers(JD)) return engine;
+  if (ensureSwissephLoaded()) return "swisseph";
+  const isProd        = (process.env["NODE_ENV"] ?? "").toLowerCase() === "production";
+  const allowFallback = (process.env["ASTRO_ALLOW_FALLBACK"] ?? "").toLowerCase() === "true";
+  if (isProd && !allowFallback) {
+    throw new Error(
+      `[ephemeris/router] JD ${JD} hors de la période DE440 et swisseph indisponible : ` +
+      `refus du repli AstraCore en production (ASTRO_ALLOW_FALLBACK=true pour l'accepter).`,
+    );
+  }
+  return "astracore";
+}
+
+/**
+ * DE440-ENGINE-V1 : moteur réellement utilisé pour un JD UT. Diffère de
+ * getActiveEngine() hors de la période DE440 (repli swisseph/AstraCore) :
+ * à afficher partout où l'on annonce le moteur d'un calcul daté.
+ */
+export function getEngineAt(JD: number): AstroEngineName {
+  return engineAt(JD);
+}
+
+/**
  * Diagnostic complet — utilisé par /admin/ephemeris/health.
  */
 export function getEngineDiagnostic(): {
@@ -148,6 +201,8 @@ export function getEngineDiagnostic(): {
   requested: string;
   swissephLoaded: boolean;
   swissephError: string | null;
+  de440Loaded: boolean;
+  de440Error: string | null;
   resolutionLog: string;
 } {
   const active = resolveEngine();
@@ -156,6 +211,8 @@ export function getEngineDiagnostic(): {
     requested: (process.env["ASTRO_ENGINE"] ?? "swisseph").toLowerCase().trim(),
     swissephLoaded: isSwissephLoaded(),
     swissephError: getSwissephLoadError(),
+    de440Loaded: isDe440Loaded(),
+    de440Error: getDe440LoadError(),
     resolutionLog: _resolutionLog ?? "(non résolu)",
   };
 }
@@ -179,7 +236,9 @@ export function computeChartFromJD(
   longitude: number,
   opts: ChartOptions = {},
 ): ChartResult {
-  if (resolveEngine() === "swisseph") {
+  const engine = engineAt(JD);
+  if (engine === "de440") return computeChartFromJDDe440(JD, latitude, longitude, opts);
+  if (engine === "swisseph") {
     return computeChartFromJDSwiss(JD, latitude, longitude, opts);
   }
   return computeChartFromJDAstra(JD, latitude, longitude, opts);
@@ -190,6 +249,7 @@ export function computeCurrentSky(
   lng: number,
   opts: ChartOptions = {},
 ): ChartResult {
+  if (resolveEngine() === "de440") return computeChartFromJD(jdNow(), lat, lng, opts);
   if (resolveEngine() === "swisseph") {
     return computeCurrentSkySwiss(lat, lng, opts);
   }
@@ -203,23 +263,123 @@ export function computeCurrentSky(
 // tournaient donc toujours en Meeus, même sous ASTRO_ENGINE=swisseph.
 // ──────────────────────────────────────────────────────────
 
+// ──────────────────────────────────────────────────────────
+// EPHEMERIS-JD-MEMO-V1 — mémoïsation de allPositions par JD
+// ------------------------------------------------------------
+// Un calcul de positions coûte 17 `swe_calc_ut` natifs SYNCHRONES
+// (~0,13 ms sur le VPS de prod). Les services qui datent les aspects
+// (transit-perfection, key-moments, sky-events, forecast) échantillonnent
+// une fenêtre temporelle en boucle : pour un transitant donné,
+// `scanStart` / `scanEnd` / `stepHours` sont IDENTIQUES d'un combo
+// (point natal × aspect) à l'autre, donc les mêmes JD sont recalculés
+// des centaines de fois. Mesuré en prod le 28/07/2026 sur
+// GET /horoscope/daily : ~23 000 appels pour seulement ~71 JD distincts,
+// soit 12,7 s d'event loop bloquée — et comme le process Node est
+// unique, TOUTE l'API gelait pendant ce temps (sonde /health/ready
+// mesurée à 11 838 ms au lieu de 22 ms).
+//
+// Deux docstrings du dépôt prescrivaient déjà cette mémoïsation sans
+// qu'elle soit honorée au site d'appel :
+//   - key-moments.service.ts       « À mémoïser en amont … »
+//   - transit-perfection.service.ts « PAS de cache par instant … »
+//
+// ⚠️ POURQUOI ON RENVOIE UNE COPIE
+// `computeChartFromJD` (astro-engine ET swiss-engine) MUTE l'objet
+// renvoyé : il pose `planets[k].house`, écrase `retrograde` / `speed`
+// et ajoute `planets["fortune"]`. Rendre l'objet mémoïsé tel quel
+// laisserait ces mutations empoisonner le cache et corromprait maisons
+// et Part de Fortune par intermittence. La copie coûte ~17 spreads
+// (quelques µs) contre ~130 µs de calcul natif : le gain reste d'un
+// facteur ~100, et la sémantique d'origine est strictement préservée.
+//
+// La clé est le JD EXACT (pas arrondi) : aucun résultat ne peut changer.
+// ──────────────────────────────────────────────────────────
+
+const POS_MEMO_MAX = 4096;
+const _posMemo = new Map<number, Record<string, PlanetPosition>>();
+let _posMemoEngine: string | null = null;
+
+// Interrupteur d'arrêt, même convention que EPHEMERIS_DISABLE_REDIS
+// (service.ts:67) : si le memo devait poser problème en prod, on le coupe
+// par variable d'environnement sans redéployer de code.
+let _posMemoEnabled = process.env["EPHEMERIS_DISABLE_JD_MEMO"] !== "1";
+
+function copyPositions(src: Record<string, PlanetPosition>): Record<string, PlanetPosition> {
+  const out: Record<string, PlanetPosition> = {};
+  for (const k of Object.keys(src)) out[k] = { ...src[k]! };
+  return out;
+}
+
+function computeAllPositions(JD: number, _engine: string): Record<string, PlanetPosition> {
+  // DE440-ENGINE-V1 : le moteur effectif dépend du JD (période DE440).
+  const engine = engineAt(JD);
+  if (engine === "de440") return allPositionsDe440(JD);
+  return engine === "swisseph" ? allPositionsSwiss(JD) : allPositionsAstra(JD);
+}
+
+/**
+ * Vide le memo. Appelé automatiquement si le moteur actif change ;
+ * exposé pour les tests (comparaison memo on/off) et pour un éventuel
+ * changement de configuration globale d'éphémérides à chaud.
+ */
+export function clearPositionsMemo(): void {
+  _posMemo.clear();
+}
+
+/** Test-only : bascule le memo pour prouver l'égalité stricte des résultats. */
+export function setPositionsMemoEnabled(on: boolean): void {
+  _posMemoEnabled = on;
+  _posMemo.clear();
+}
+
+/** Test-only : observabilité du memo (taille courante). */
+export function positionsMemoSize(): number {
+  return _posMemo.size;
+}
+
 /** Positions géocentriques de tous les corps pour un JD UT — routé. */
 export function allPositions(JD: number): Record<string, PlanetPosition> {
-  return resolveEngine() === "swisseph"
-    ? allPositionsSwiss(JD)
-    : allPositionsAstra(JD);
+  const engine = resolveEngine();
+
+  if (!_posMemoEnabled) return computeAllPositions(JD, engine);
+
+  // Le moteur est résolu et figé au premier appel en pratique, mais les
+  // tests peuvent le changer : on ne veut jamais servir un JD calculé
+  // par l'autre moteur.
+  if (engine !== _posMemoEngine) {
+    _posMemo.clear();
+    _posMemoEngine = engine;
+  }
+
+  const hit = _posMemo.get(JD);
+  if (hit) return copyPositions(hit);
+
+  const fresh = computeAllPositions(JD, engine);
+
+  // Borne mémoire : ~71 JD distincts suffisent à une requête, 4096 couvre
+  // très largement. Au plafond on repart à zéro — comportement O(1) et
+  // prévisible, préférable à une LRU pour un cache aussi court-vécu.
+  if (_posMemo.size >= POS_MEMO_MAX) _posMemo.clear();
+  _posMemo.set(JD, copyPositions(fresh));
+
+  // `fresh` n'est aliasé par personne : on peut le rendre tel quel.
+  return fresh;
 }
 
 /** Statut rétrograde d'un corps — routé. */
 export function isRetrograde(key: string, JD: number): boolean {
-  return resolveEngine() === "swisseph"
+  const engine = engineAt(JD);
+  if (engine === "de440") return isRetrogradeDe440(key, JD);
+  return engine === "swisseph"
     ? isRetrogradeSwiss(key, JD)
     : isRetrogradeAstra(key, JD);
 }
 
 /** Phase lunaire pour un JD UT — routé. */
 export function moonPhase(JD: number): MoonPhase {
-  return resolveEngine() === "swisseph"
+  const engine = engineAt(JD);
+  if (engine === "de440") return moonPhaseDe440(JD);
+  return engine === "swisseph"
     ? moonPhaseSwiss(JD)
     : moonPhaseAstra(JD);
 }
@@ -229,7 +389,9 @@ export function moonPhase(JD: number): MoonPhase {
  * tracés en astrocartographie, pour un JD UT — routé selon le moteur actif.
  */
 export function equatorialPositions(JD: number): Record<string, EquatorialCoord> {
-  return resolveEngine() === "swisseph"
+  const engine = engineAt(JD);
+  if (engine === "de440") return equatorialPositionsDe440(JD);
+  return engine === "swisseph"
     ? equatorialPositionsSwiss(JD)
     : equatorialPositionsAstra(JD);
 }
@@ -308,3 +470,4 @@ export function computeChart(
 }
 
 // ARCHIVE-EPHEMERIDES-SWISSEPH-V1 applied
+// DE440-ENGINE-V1 applied

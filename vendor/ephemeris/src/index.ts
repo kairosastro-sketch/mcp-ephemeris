@@ -17,7 +17,14 @@ export {
   computeAstrocartography, // ✦ assemblage lignes+parans (ASTROCARTOGRAPHY-V1)
   jdNow,                   // ✦ JD UT « maintenant »
   getActiveEngine,
+  getEngineAt,
   getEngineDiagnostic,
+  // EPHEMERIS-JD-MEMO-V1 — pilotage du memo de allPositions.
+  // `clear` sert aussi hors tests (changement de config à chaud) ;
+  // `setEnabled` / `size` existent pour prouver l'iso-résultat.
+  clearPositionsMemo,
+  setPositionsMemoEnabled,
+  positionsMemoSize,
 } from "./engine-router.js";
 
 export type { AstroEngineName, AstrocartographyResult, ComputeAcgOptions } from "./engine-router.js";

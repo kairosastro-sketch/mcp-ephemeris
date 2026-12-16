@@ -9,8 +9,10 @@
 // @astro-platform/ephemeris. Les positions sont calculées côté code,
 // et validables en direct contre JPL Horizons (NASA).
 //
-// Moteur : swisseph (précision sub-arcseconde) là où l'addon natif
-// compile, sinon repli AstraCore (VSOP/Meeus pur-TS, sans binaire).
+// Moteur par défaut : de440 — éphémérides JPL DE440 en TypeScript pur,
+// sans binaire, fichier compact livré dans data/ (1850-2150, 0,2″ rms
+// contre Horizons). Hors de cette période : swisseph si l'addon natif est
+// installé, sinon AstraCore (VSOP/Meeus pur-TS).
 // ============================================================
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -31,6 +33,7 @@ import {
   computeLifePath,
   localToUTC,
   getActiveEngine,
+  getEngineAt,
   getEngineDiagnostic,
 } from "@astro-platform/ephemeris";
 
@@ -55,6 +58,8 @@ import {
 // compilé sur la machine de l'utilisateur. Un ASTRO_ENGINE explicite l'emporte.
 process.env["EPHEMERIS_DISABLE_REDIS"] ??= "1";
 process.env["ASTRO_ALLOW_FALLBACK"] ??= "true";
+// DE440-ENGINE-V1 : JPL DE440 par défaut (aucune compilation requise).
+process.env["ASTRO_ENGINE"] ??= "de440";
 
 // ── Helpers de formatage ───────────────────────────────────
 
@@ -130,7 +135,7 @@ server.tool(
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       corps: formatPlanets(allPositions(jd)),
     });
   },
@@ -149,7 +154,7 @@ server.tool(
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       phase: mp.phase,
       emoji: mp.emoji,
       illumination: Number((mp.illumination * 100).toFixed(1)) + " %",
@@ -193,7 +198,7 @@ server.tool(
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       aspects: calculateAspects(allPositions(jd)),
     });
   },
@@ -214,8 +219,8 @@ server.tool(
     zodiac: z.enum(["tropical", "sidereal"]).optional()
       .describe("Zodiaque : \"tropical\" (défaut, occidental) ou \"sidereal\" (ayanamsa Lahiri)."),
     houseSystem: z.enum(["placidus", "equal", "whole_sign", "koch", "porphyry", "regiomontanus", "campanus"]).optional()
-      .describe("Système de maisons (défaut \"placidus\"). Regiomontanus/Campanus/Koch exigent le moteur swisseph ; " +
-        "sinon repli Placidus signalé par le champ systemeMaisons retourné."),
+      .describe("Système de maisons (défaut \"placidus\"). Tous les systèmes sont exacts sous les moteurs de440 et swisseph ; " +
+        "en repli AstraCore, Regiomontanus/Campanus/Koch passent en Placidus (signalé par le champ systemeMaisons retourné)."),
   },
   async ({ date, time, timezone, latitude, longitude, zodiac, houseSystem }) => {
     const { jdUT, utcISO, offsetMinutes } = localToUTC(date, time, timezone);
@@ -231,7 +236,7 @@ server.tool(
       utcISO,
       offsetMinutes,
       jd: jdUT,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jdUT),
       ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
       milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
       // systemeMaisons = ce qui a RÉELLEMENT été calculé (chart.houses.system).
@@ -485,7 +490,7 @@ server.tool(
 server.tool(
   "get_eclipse_details",
   "Détail d'une éclipse (magnitude, obscuration, type, série de Saros) pour une date d'éclipse connue. " +
-    "Nécessite le moteur swisseph (retourne null en mode AstraCore).",
+    "Nécessite l'addon natif swisseph (retourne null sans lui).",
   {
     datetime: z.string().describe("Instant de l'éclipse en ISO UTC, ex. \"2026-08-12T17:46:00Z\"."),
     kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à détailler."),
@@ -502,7 +507,7 @@ server.tool(
       type: kind,
       details,
       note: details == null
-        ? "Détail indisponible : moteur AstraCore actif (swisseph requis) ou date sans éclipse. Passe en ASTRO_ENGINE=swisseph."
+        ? "Détail indisponible : addon natif swisseph non installé (requis pour les éclipses) ou date sans éclipse."
         : undefined,
     });
   },
@@ -512,7 +517,7 @@ server.tool(
 server.tool(
   "get_next_eclipse",
   "Trouve la prochaine (ou précédente) éclipse solaire ou lunaire à partir d'une date : instant du " +
-    "maximum, type, et fenêtres de contact. Nécessite le moteur swisseph (retourne null en AstraCore).",
+    "maximum, type, et fenêtres de contact. Nécessite l'addon natif swisseph (retourne null sans lui).",
   {
     from: z.string().describe("Chercher à partir de cet instant ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
     kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à chercher."),
@@ -534,7 +539,7 @@ server.tool(
         maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
       },
       note: ecl == null
-        ? "Recherche indisponible : moteur AstraCore actif (swisseph requis). Passe en ASTRO_ENGINE=swisseph."
+        ? "Recherche indisponible : addon natif swisseph non installé (requis pour les éclipses)."
         : undefined,
     });
   },
@@ -558,7 +563,7 @@ server.tool(
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       lignes: acg.lines.map((l) => ({
         corps: l.key,
         meridienMC: Number(l.mcLng?.toFixed(4)),
@@ -592,7 +597,7 @@ server.tool(
 // Tool — diagnostic du moteur (transparence sur la précision réelle)
 server.tool(
   "get_engine_diagnostic",
-  "Diagnostic du moteur de calcul : quel moteur est actif (swisseph sub-arcseconde vs AstraCore), " +
+  "Diagnostic du moteur de calcul : quel moteur est actif (de440 ou swisseph sub-arcseconde vs AstraCore), " +
     "si l'addon natif a chargé, et pourquoi. Utile pour vérifier la précision dont vous bénéficiez.",
   {},
   async () => {
@@ -677,7 +682,7 @@ server.tool(
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
-      moteur: getActiveEngine(),
+      moteur: getEngineAt(jd),
       source: "JPL Horizons (ssd.jpl.nasa.gov), quantité 31 — ObsEcLon géocentrique apparente",
       resume: ecarts.length
         ? {
@@ -685,9 +690,11 @@ server.tool(
             ecartMoyenArcsec: Number((ecarts.reduce((a, b) => a + b, 0) / ecarts.length).toFixed(1)),
           }
         : null,
-      note: getActiveEngine() === "astracore"
-        ? "Mode AstraCore : petits écarts systématiques attendus (ΔT non appliqué, surtout sur la Lune). Passe en ASTRO_ENGINE=swisseph pour un match sub-arcseconde."
-        : "Mode swisseph : match attendu au niveau de la seconde d'arc.",
+      note: getEngineAt(jd) === "astracore"
+        ? "Mode AstraCore : écarts attendus de l'ordre du degré. Passe en ASTRO_ENGINE=de440 pour un match sub-arcseconde."
+        : getEngineAt(jd) === "de440"
+          ? "Mode de440 (éphémérides JPL) : match attendu à ~0,2″ près."
+          : "Mode swisseph : match attendu au niveau de la seconde d'arc.",
       corps: rows,
     });
   },
