@@ -228,38 +228,32 @@ export function localToUTC(
     resolution = "nonexistent";
   }
 
-  // Détection heure ambiguë :
-  // un instant 1h avant et 1h après doit avoir le même offset que dt.
-  // Sinon on est sur une bascule. On utilise 30 min d'écart pour
-  // tomber dans la fenêtre.
+  // Détection heure ambiguë (retour à l'heure d'hiver) :
+  // l'heure murale est ambiguë si DEUX instants UTC la produisent. On essaie
+  // les décalages en vigueur autour de dt (avant/après la bascule) : chacun
+  // qui redonne bien l'heure murale demandée est une occurrence réelle.
+  // (Luxon prend selon les cas la 1re ou la 2e occurrence : on ne s'y fie pas.)
   if (resolution === "valid") {
-    const before = dt.minus({ minutes: 30 });
-    const after = dt.plus({ minutes: 30 });
-    if (before.offset !== dt.offset || after.offset !== dt.offset) {
-      // On regarde si une construction "late" (avec le même wall-clock
-      // mais 2h plus tard en UTC) donnerait aussi un DateTime valide
-      // avec le même wall-clock. C'est le critère d'ambiguïté.
-      const alt = dt.plus({ hours: 1 });
-      const altAsWall = DateTime.fromObject(
-        { year: alt.year, month: alt.month, day: alt.day, hour: alt.hour, minute: alt.minute, second: alt.second },
-        { zone: ianaTz },
-      );
-      if (altAsWall.toMillis() !== alt.toMillis()) {
-        // L'heure se répète.
-        if (onAmbiguous === "throw") {
-          throw new TimezoneError(
-            `Time ${localTime} on ${localDate} is ambiguous in ${ianaTz} (DST fall-back). Ask the user which occurrence.`,
-            "AMBIGUOUS_TIME",
-            { localDate, localTime, ianaTz },
-          );
-        }
-        if (onAmbiguous === "latest") {
-          // On rejoue avec l'offset de la 2e occurrence
-          const late = dt.plus({ hours: 1 }).setZone(ianaTz, { keepLocalTime: false });
-          return buildResult(late, "ambiguous");
-        }
-        resolution = "ambiguous";
+    const wallMs = Date.UTC(year, month - 1, day, hour, minute, second);
+    const offsets = new Set([
+      dt.offset,
+      dt.minus({ hours: 3 }).offset,
+      dt.plus({ hours: 3 }).offset,
+    ]);
+    const occurrences = [...offsets]
+      .map((o) => DateTime.fromMillis(wallMs - o * 60000, { zone: ianaTz }))
+      .filter((c) => c.hour === hour && c.minute === minute && c.day === day)
+      .sort((a, b) => a.toMillis() - b.toMillis());
+    if (occurrences.length >= 2) {
+      if (onAmbiguous === "throw") {
+        throw new TimezoneError(
+          `Time ${localTime} on ${localDate} is ambiguous in ${ianaTz} (DST fall-back). Ask the user which occurrence.`,
+          "AMBIGUOUS_TIME",
+          { localDate, localTime, ianaTz },
+        );
       }
+      const chosen = onAmbiguous === "latest" ? occurrences[occurrences.length - 1]! : occurrences[0]!;
+      return buildResult(chosen, "ambiguous");
     }
   }
 

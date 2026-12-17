@@ -10,8 +10,8 @@
 // et validables en direct contre JPL Horizons (NASA).
 //
 // Moteur par défaut : de440 — éphémérides JPL DE440 en TypeScript pur,
-// sans binaire, fichier compact livré dans data/ (1850-2150, 0,2″ rms
-// contre Horizons). Hors de cette période : swisseph si l'addon natif est
+// sans binaire, fichier compact livré dans data/ (1850-2150, 0,19″ RMS
+// contre Horizons sur le benchmark). Hors de cette période : swisseph si l'addon natif est
 // installé, sinon AstraCore (VSOP/Meeus pur-TS).
 // ============================================================
 
@@ -71,22 +71,75 @@ process.env["ASTRO_ENGINE"] ??= "de440";
 
 // ── Helpers de formatage ───────────────────────────────────
 
-/** Parse un datetime ISO en Date UTC ; jette une erreur lisible si invalide. */
+/**
+ * Parse un datetime ISO en Date UTC ; jette une erreur lisible si invalide.
+ * V8 accepte « 2026-02-31 » et le reporte au 3 mars : on vérifie donc que la
+ * partie date désigne un jour qui existe.
+ */
 function parseUtc(datetime: string): Date {
   const d = new Date(datetime);
-  if (Number.isNaN(d.getTime())) {
-    throw new Error(`datetime invalide : "${datetime}" (attendu ISO 8601, ex. 2026-07-18T14:00:00Z)`);
+  const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(datetime)?.[1];
+  if (Number.isNaN(d.getTime()) || (datePart !== undefined && !isCalendarDate(datePart))) {
+    throw new Error(`datetime invalide : "${datetime}" (attendu ISO 8601, jour existant, ex. 2026-07-18T14:00:00Z)`);
   }
   return d;
 }
+
+/** Date cible YYYY-MM-DD → JD à 0 h UTC ; rejette les jours qui n'existent pas. */
+function targetDateToJd(targetDate: string): number {
+  if (!isCalendarDate(targetDate)) {
+    throw new Error(`targetDate invalide : "${targetDate}" (attendu YYYY-MM-DD, jour existant)`);
+  }
+  return dateToJd(new Date(`${targetDate}T00:00:00Z`));
+}
+
+type Birth = { date: string; time: string; timezone: string; latitude: number; longitude: number };
 
 /**
  * DE440-ACCURACY-V1 : naissance locale → UTC. La longitude est transmise pour
  * les naissances d'avant l'heure standard (temps moyen du lieu, pas celui de
  * la capitale) : même résultat que le thème du site.
+ *
+ * Une heure qui n'existe pas (passage à l'heure d'été) est calculée pour
+ * l'heure décalée ; une heure qui existe deux fois (retour à l'heure d'hiver)
+ * pour sa première occurrence. `ajustement` le dit, avec l'heure utilisée.
  */
-function birthToUtc(b: { date: string; time: string; timezone: string; longitude: number }) {
-  return localToUTC(b.date, b.time, b.timezone, { longitude: b.longitude });
+function birthToUtc(b: Omit<Birth, "latitude">) {
+  const r = localToUTC(b.date, b.time, b.timezone, { longitude: b.longitude });
+  if (r.resolution === "valid") return { ...r, ajustement: null };
+  // Heure murale réellement retenue = instant UTC + décalage appliqué.
+  const local = new Date(Date.UTC(1970, 0, 1) + (r.jdUT - 2440587.5) * 86400000 + r.offsetMinutes * 60000);
+  const heureUtilisee = local.toISOString().slice(11, 16);
+  const dateUtilisee = local.toISOString().slice(0, 10);
+  const ajustement = r.resolution === "nonexistent"
+    ? {
+        statut: "heure_inexistante",
+        heureDemandee: b.time,
+        heureUtilisee,
+        ...(dateUtilisee !== b.date ? { dateUtilisee } : {}),
+        note: `${b.time} n'existe pas le ${b.date} dans ${b.timezone} (passage à l'heure d'été) : ` +
+          `calcul fait pour ${heureUtilisee}. Vérifiez l'heure de naissance.`,
+      }
+    : {
+        statut: "heure_ambigue",
+        heureDemandee: b.time,
+        heureUtilisee,
+        decalageUtcMinutes: r.offsetMinutes,
+        note: `${b.time} existe deux fois le ${b.date} dans ${b.timezone} (retour à l'heure d'hiver) : ` +
+          `calcul fait pour la première occurrence (UTC${r.offsetMinutes >= 0 ? "+" : "-"}${Math.abs(r.offsetMinutes) / 60}). ` +
+          `Vérifiez l'heure de naissance.`,
+      };
+  return { ...r, ajustement };
+}
+
+/** Écho de la naissance dans une réponse, avec l'ajustement d'heure s'il y en a un. */
+function birthEcho(b: Birth, conv: ReturnType<typeof birthToUtc>, withPlace = true) {
+  const { date, time, timezone, latitude, longitude } = b;
+  return {
+    date, time, timezone,
+    ...(withPlace ? { latitude, longitude } : {}),
+    ...(conv.ajustement ? { ajustementHeure: conv.ajustement } : {}),
+  };
 }
 
 /**
@@ -146,7 +199,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.3.1",
+  version: "0.3.2",
 });
 
 // ────────────────────────────────────────────────────────────
@@ -255,7 +308,8 @@ server.tool(
         "en repli AstraCore, Regiomontanus/Campanus/Koch passent en Placidus (signalé par le champ systemeMaisons retourné)."),
   },
   async ({ date, time, timezone, latitude, longitude, zodiac, houseSystem }) => {
-    const { jdUT, utcISO, offsetMinutes } = birthToUtc({ date, time, timezone, longitude });
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const { jdUT, utcISO, offsetMinutes } = conv;
     const opts: {
       zodiac?: "tropical" | "sidereal";
       houseSystem?: "placidus" | "equal" | "whole_sign" | "koch" | "porphyry" | "regiomontanus" | "campanus";
@@ -264,7 +318,7 @@ server.tool(
     if (houseSystem) opts.houseSystem = houseSystem;
     const chart = computeChartFromJD(jdUT, latitude, longitude, opts);
     return jsonResult({
-      naissance: { date, time, timezone, latitude, longitude },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv),
       utcISO,
       offsetMinutes,
       jd: jdUT,
@@ -313,7 +367,8 @@ server.tool(
       .describe("Instant du transit en ISO UTC (défaut : maintenant), ex. \"2026-07-19T09:00:00Z\"."),
   },
   async ({ date, time, timezone, latitude, longitude, datetime }) => {
-    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const natalJd = conv.jdUT;
     const natalChart = computeChartFromJD(natalJd, latitude, longitude);
     const natal = natalChart.planets;
     const transitDate = datetime ? parseUtc(datetime) : new Date();
@@ -327,7 +382,7 @@ server.tool(
     const aspects = [...crossAspects(transit, natal), ...crossAspects(transit, angles)]
       .sort((x, y) => x.orb - y.orb);
     return jsonResult({
-      naissance: { date, time, timezone },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv, false),
       instantTransit: transitDate.toISOString(),
       moteur: engineLabel(natalJd, transitJd),
       nbAspects: aspects.length,
@@ -349,12 +404,18 @@ server.tool(
     personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
   },
   async ({ personA, personB }) => {
-    const jdA = birthToUtc(personA).jdUT, jdB = birthToUtc(personB).jdUT;
+    const convA = birthToUtc(personA), convB = birthToUtc(personB);
+    const jdA = convA.jdUT, jdB = convB.jdUT;
+    const ajustementsHeure = {
+      ...(convA.ajustement ? { personA: convA.ajustement } : {}),
+      ...(convB.ajustement ? { personB: convB.ajustement } : {}),
+    };
     const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
     const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
     const aspects = crossAspects(a, b);
     return jsonResult({
       moteur: engineLabel(jdA, jdB),
+      ...(Object.keys(ajustementsHeure).length ? { ajustementsHeure } : {}),
       resume: toneSummary(aspects),
       aspects: aspects.map((x) => ({
         planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
@@ -374,11 +435,17 @@ server.tool(
     personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
   },
   async ({ personA, personB }) => {
-    const jdA = birthToUtc(personA).jdUT, jdB = birthToUtc(personB).jdUT;
+    const convA = birthToUtc(personA), convB = birthToUtc(personB);
+    const jdA = convA.jdUT, jdB = convB.jdUT;
+    const ajustementsHeure = {
+      ...(convA.ajustement ? { personA: convA.ajustement } : {}),
+      ...(convB.ajustement ? { personB: convB.ajustement } : {}),
+    };
     const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
     const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
     return jsonResult({
       moteur: engineLabel(jdA, jdB),
+      ...(Object.keys(ajustementsHeure).length ? { ajustementsHeure } : {}),
       corpsComposite: compositePositions(a, b).map((c) => ({
         corps: c.corps, longitude: c.longitude, signe: SIGNS_FR[c.signIdx] ?? null,
       })),
@@ -396,15 +463,16 @@ server.tool(
     targetDate: z.string().describe("Date pour laquelle progresser le thème, format YYYY-MM-DD."),
   },
   async ({ date, time, timezone, latitude, longitude, targetDate }) => {
-    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
-    const targetJd = dateToJd(parseUtc(targetDate + "T00:00:00Z"));
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const natalJd = conv.jdUT;
+    const targetJd = targetDateToJd(targetDate);
     const ageYears = (targetJd - natalJd) / JULIAN_YEAR;
     // Un jour après la naissance représente une année : on avance le JD natal
     // d'autant de JOURS que d'années écoulées.
     const progressedJd = natalJd + ageYears;
     const prog = allPositions(progressedJd);
     return jsonResult({
-      naissance: { date, time, timezone, latitude, longitude },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv),
       dateCible: targetDate,
       ageAnnees: Number(ageYears.toFixed(2)),
       jdProgresse: progressedJd,
@@ -426,8 +494,9 @@ server.tool(
     targetDate: z.string().describe("Date pour laquelle diriger le thème, format YYYY-MM-DD."),
   },
   async ({ date, time, timezone, latitude, longitude, targetDate }) => {
-    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
-    const targetJd = dateToJd(parseUtc(targetDate + "T00:00:00Z"));
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const natalJd = conv.jdUT;
+    const targetJd = targetDateToJd(targetDate);
     const sa = solarArcAt(natalJd, targetJd);
     if (!sa) throw new Error("Longitude du Soleil indisponible.");
     const chart = computeChartFromJD(natalJd, latitude, longitude);
@@ -441,7 +510,7 @@ server.tool(
     for (const [k, p] of Object.entries(natal)) directed[k] = { longitude: n360(p.longitude + sa.arc) };
     const contacts = crossAspects(directed, natal).filter((a) => a.orb <= 1);
     return jsonResult({
-      naissance: { date, time, timezone, latitude, longitude },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv),
       dateCible: targetDate,
       ageAnnees: Number(sa.ageYears.toFixed(2)),
       arcSolaire: Number(sa.arc.toFixed(4)),
@@ -472,7 +541,8 @@ server.tool(
     returnLongitude: z.number().min(-180).max(180).optional().describe("Longitude du lieu au moment du retour (défaut : lieu de naissance)."),
   },
   async ({ date, time, timezone, latitude, longitude, year, returnLatitude, returnLongitude }) => {
-    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const natalJd = conv.jdUT;
     const natalSun = bodyLongitude("sun", natalJd);
     if (natalSun == null) throw new Error("Soleil natal introuvable (moteur).");
     const natalYear = Number(date.slice(0, 4));
@@ -483,7 +553,7 @@ server.tool(
     const lng = returnLongitude ?? longitude;
     const chart = computeChartFromJD(returnJd, lat, lng);
     return jsonResult({
-      naissance: { date, time, timezone },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv, false),
       annee: year,
       lieuRetour: { latitude: lat, longitude: lng },
       instantRetourUTC: jdToDate(returnJd).toISOString(),
@@ -507,7 +577,8 @@ server.tool(
     after: z.string().optional().describe("Chercher le retour après cet instant ISO UTC (défaut : maintenant)."),
   },
   async ({ date, time, timezone, latitude, longitude, after }) => {
-    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const natalJd = conv.jdUT;
     const natalMoon = bodyLongitude("moon", natalJd);
     if (natalMoon == null) throw new Error("Lune natale introuvable (moteur).");
     const fromJd = dateToJd(after ? parseUtc(after) : new Date());
@@ -515,7 +586,7 @@ server.tool(
     if (returnJd == null) throw new Error("Retour lunaire introuvable dans les 30 jours.");
     const chart = computeChartFromJD(returnJd, latitude, longitude);
     return jsonResult({
-      naissance: { date, time, timezone },
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv, false),
       apres: jdToDate(fromJd).toISOString(),
       instantRetourUTC: jdToDate(returnJd).toISOString(),
       jd: returnJd,
@@ -799,7 +870,7 @@ server.tool(
       note: getEngineAt(jd) === "astracore"
         ? "Mode AstraCore : écarts attendus de l'ordre du degré. Passe en ASTRO_ENGINE=de440 pour un match sub-arcseconde."
         : getEngineAt(jd) === "de440"
-          ? "Mode de440 (éphémérides JPL) : match attendu à ~0,2″ près."
+          ? "Mode de440 (éphémérides JPL) : 0,19″ RMS sur le benchmark (1850-2149, tous corps)."
           : "Mode swisseph : match attendu au niveau de la seconde d'arc.",
       corps: rows,
     });

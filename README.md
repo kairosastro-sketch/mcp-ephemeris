@@ -4,7 +4,7 @@
 that gives any assistant (Claude, Cursor, agents) **computed planetary
 positions** — never guessed — computed from **NASA JPL's DE440 planetary
 ephemeris** in pure TypeScript (no native addon, nothing to compile), and
-**validated against JPL Horizons** to ~0.2 arcsecond.
+**validated against JPL Horizons**: 0.19″ RMS on the benchmark.
 
 > **Cardinal rule: the LLM never computes.** This server is a facade over an
 > ephemeris engine. The model interprets; the sky is a fact.
