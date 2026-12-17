@@ -72,15 +72,21 @@ process.env["ASTRO_ENGINE"] ??= "de440";
 // ── Helpers de formatage ───────────────────────────────────
 
 /**
- * Parse un datetime ISO en Date UTC ; jette une erreur lisible si invalide.
- * V8 accepte « 2026-02-31 » et le reporte au 3 mars : on vérifie donc que la
- * partie date désigne un jour qui existe.
+ * ISO 8601 strict : soit une date seule (YYYY-MM-DD, lue à 00:00 UTC), soit
+ * date + heure AVEC fuseau (Z ou ±HH:MM). Sans fuseau, `new Date()` lit
+ * l'heure dans le fuseau du serveur : le même transit donnerait 12:00Z ou
+ * 10:00Z selon la machine. Les autres formats (« 02/31/2026 »…) sont refusés.
  */
+const ISO_INSTANT = /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/** Parse un instant ISO en Date UTC ; jette une erreur lisible si invalide ou sans fuseau. */
 function parseUtc(datetime: string): Date {
+  const m = ISO_INSTANT.exec(datetime);
   const d = new Date(datetime);
-  const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(datetime)?.[1];
-  if (Number.isNaN(d.getTime()) || (datePart !== undefined && !isCalendarDate(datePart))) {
-    throw new Error(`datetime invalide : "${datetime}" (attendu ISO 8601, jour existant, ex. 2026-07-18T14:00:00Z)`);
+  if (!m || !isCalendarDate(m[1]!) || Number.isNaN(d.getTime())) {
+    throw new Error(
+      `datetime invalide : "${datetime}" (attendu ISO 8601 avec fuseau, jour existant, ex. 2026-07-18T14:00:00Z ou 2026-07-18T16:00:00+02:00 ; une date seule YYYY-MM-DD vaut 00:00 UTC)`,
+    );
   }
   return d;
 }
@@ -107,8 +113,10 @@ type Birth = { date: string; time: string; timezone: string; latitude: number; l
 function birthToUtc(b: Omit<Birth, "latitude">) {
   const r = localToUTC(b.date, b.time, b.timezone, { longitude: b.longitude });
   if (r.resolution === "valid") return { ...r, ajustement: null };
-  // Heure murale réellement retenue = instant UTC + décalage appliqué.
-  const local = new Date(Date.UTC(1970, 0, 1) + (r.jdUT - 2440587.5) * 86400000 + r.offsetMinutes * 60000);
+  // Heure murale réellement retenue = instant UTC + décalage appliqué. On part
+  // de utcISO (exact à la ms) : reconvertir le jour julien perd des fractions
+  // de ms et 02:01 s'afficherait 02:00 (02:00:59.999).
+  const local = new Date(Date.parse(r.utcISO) + r.offsetMinutes * 60000);
   const heureUtilisee = local.toISOString().slice(11, 16);
   const dateUtilisee = local.toISOString().slice(0, 10);
   const ajustement = r.resolution === "nonexistent"
@@ -199,7 +207,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.3.2",
+  version: "0.3.3",
 });
 
 // ────────────────────────────────────────────────────────────
@@ -212,7 +220,7 @@ server.tool(
   "Positions écliptiques géocentriques de tous les corps (Soleil→Pluton, nœuds, Lilith) à un instant donné. " +
     "Calculé côté serveur par le moteur d'éphéméride — jamais estimé par le modèle.",
   {
-    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\". Sans fuseau, interprété en UTC."),
+    datetime: z.string().describe("Instant en ISO 8601 avec fuseau (Z ou ±HH:MM), ex. \"2026-07-18T14:00:00Z\"."),
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
