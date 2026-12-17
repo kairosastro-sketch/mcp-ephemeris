@@ -29,9 +29,13 @@ export type LunarEclipseKind = "total" | "partial" | "penumbral";
 
 export interface SolarEclipseDetails {
   magnitude: number; obscuration: number; kind: SolarEclipseKind; saros: number; sarosMember: number;
+  /** JD UT du maximum : peut tomber jusqu'à un jour de l'instant demandé. */
+  jdMaximum?: number;
 }
 export interface LunarEclipseDetails {
   magnitude: number; penumbralMagnitude: number; kind: LunarEclipseKind; saros: number; sarosMember: number;
+  /** JD UT du maximum : peut tomber jusqu'à un jour de l'instant demandé. */
+  jdMaximum?: number;
 }
 export interface NextSolarEclipse { jdMaximum: number; kind: SolarEclipseKind; begin: number | null; end: number | null; }
 export interface NextLunarEclipse {
@@ -178,12 +182,22 @@ function lunarContacts(eph: Ephemeris, tMax: number, radius: (g: LunarGeom) => n
   return b == null || e == null ? null : [toUT(b), toUT(e)] as const;
 }
 
+/** Fenêtre (jours) de part et d'autre de l'instant demandé aux fonctions de détail. */
+const DETAILS_WINDOW = 1;
+
+/**
+ * DE440-ACCURACY-V1 : un « maximum » trouvé au bord de la fenêtre n'en est pas
+ * un — la vraie éclipse est ailleurs, et l'on décrirait une éclipse fausse
+ * (magnitude réduite, voire négative).
+ */
+const atWindowEdge = (tMax: number, guess: number) => Math.abs(tMax - guess) > DETAILS_WINDOW - 1e-6;
+
 export function lunarEclipseDetails(eph: Ephemeris, jdUT: number): LunarEclipseDetails | null {
-  const { tMax, umbral, penumbral } = lunarAtMax(eph, toTT(jdUT), 1);
-  if (penumbral <= 0) return null;
+  const { tMax, umbral, penumbral } = lunarAtMax(eph, toTT(jdUT), DETAILS_WINDOW);
+  if (penumbral <= 0 || atWindowEdge(tMax, toTT(jdUT))) return null;
   return {
     magnitude: Math.max(0, umbral), penumbralMagnitude: penumbral, kind: lunarKind(umbral),
-    ...saros("lunar", tMax),
+    ...saros("lunar", tMax), jdMaximum: toUT(tMax),
   };
 }
 
@@ -298,9 +312,9 @@ function solarAtMax(eph: Ephemeris, jdTTGuess: number, halfWindow: number) {
 }
 
 export function solarEclipseDetails(eph: Ephemeris, jdUT: number): SolarEclipseDetails | null {
-  const r = solarAtMax(eph, toTT(jdUT), 1);
-  if (!r.eclipse) return null;
-  return { magnitude: r.magnitude, obscuration: r.obscuration, kind: r.kind, ...saros("solar", r.tMax) };
+  const r = solarAtMax(eph, toTT(jdUT), DETAILS_WINDOW);
+  if (!r.eclipse || atWindowEdge(r.tMax, toTT(jdUT))) return null;
+  return { magnitude: r.magnitude, obscuration: r.obscuration, kind: r.kind, ...saros("solar", r.tMax), jdMaximum: toUT(r.tMax) };
 }
 
 export function findNextSolarEclipse(eph: Ephemeris, jdUT: number, backward = false): NextSolarEclipse | null {

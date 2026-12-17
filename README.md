@@ -60,8 +60,8 @@ configuration.
 ### Celestial events
 | Tool | Input | Output |
 |---|---|---|
-| `get_ingresses` | `body`, `start`, `end` | sign-change dates (retrograde-robust) |
-| `get_retrograde_windows` | `body`, `start`, `end` | retrograde/direct stations over the range |
+| `get_ingresses` | `body`, `start`, `end` | sign-change dates (retrograde-robust), 30 years max per call (3 for the Moon) |
+| `get_retrograde_windows` | `body`, `start`, `end` | retrograde/direct stations over the range, 30 years max per call |
 | `get_eclipse_details` | `datetime`, `kind` | magnitude, obscuration, Saros of a known eclipse *(swisseph)* |
 | `get_next_eclipse` | `from`, `kind`, optional `backward` | next/previous eclipse: maximum, type, contacts *(swisseph)* |
 
@@ -96,7 +96,9 @@ the light-deflection model). Points that are
 not bodies were checked separately: true Lilith (osculating lunar apogee)
 matches Horizons' osculating elements to < 0.05″; mean node and mean Lilith
 match Swiss Ephemeris to < 1″; house cusps (Placidus, Koch, Regiomontanus,
-Campanus, Porphyry) match Swiss Ephemeris to < 0.2″. Eclipses: over
+Campanus, Porphyry) match Swiss Ephemeris to < 0.2″. Beyond the polar circles,
+Placidus and Koch (and Regiomontanus/Campanus when their houses would run
+backwards) fall back to Porphyry, as reported by the `systemeMaisons` field. Eclipses: over
 1850-2149, every lunar eclipse and 681 of 682 solar eclipses of NASA's Five
 Millennium Canon are found (the missing one grazes the South Pole at
 magnitude 0.0013), none invented, with the same type, Saros series and member;

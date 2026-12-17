@@ -36,6 +36,7 @@ import {
   partOfFortune,
   computeHermeticLots,
   houseOfLongitude,
+  siderealCusps,
   n360,
 } from "./astro-engine.js";
 
@@ -299,6 +300,22 @@ export function allPositionsSwiss(JD: number): Record<string, PlanetPosition> {
   return out;
 }
 
+/**
+ * MCP-BOUNDS-V1 : longitude d'UN corps Moshier (un seul swe_calc_ut au lieu
+ * de 17). Même flag que allPositionsSwiss, donc même valeur ; undefined pour
+ * les corps calculés depuis un fichier .se1 ou dérivés (nœud sud).
+ */
+export function longitudeSwiss(key: string, JD: number): number | undefined {
+  if (!loadSwisseph()) throw new Error("swisseph not loaded");
+  const code = (getPlanetIpl() as unknown as Record<string, number>)[key];
+  if (typeof code !== "number" || FILE_BASED_BODIES.has(key)) return undefined;
+  const r = _swe.swe_calc_ut(JD, code, _swe.SEFLG_MOSEPH | _swe.SEFLG_SPEED);
+  if (!r || r.error || !Number.isFinite(r.longitude)) {
+    throw new Error(`swe_calc_ut failed for ${key} (ipl=${code}): ${r?.error ?? "longitude non finie"}`);
+  }
+  return n360(r.longitude);
+}
+
 // ──────────────────────────────────────────────────────────
 // ASTROCARTOGRAPHY-V1 — Positions équatoriales (RA/Dec) via Swiss
 // ──────────────────────────────────────────────────────────
@@ -456,8 +473,8 @@ export function computeChartFromJDSwiss(
   // 3. Maisons
   const houses = calculateHousesSwiss(houseSystem, JD, latitude, longitude);
   if (zodiac === "sidereal") {
-    houses.cusps = houses.cusps.map(c => toSiderealSwiss(c, JD));
     houses.asc   = toSiderealSwiss(houses.asc, JD);
+    houses.cusps = siderealCusps(houseSystem, houses.cusps, houses.asc, c => toSiderealSwiss(c, JD));
     houses.mc    = toSiderealSwiss(houses.mc,  JD);
     // VERTEX-V1 : aligner le Vertex sur le zodiaque sidéral comme asc/mc.
     if (houses.vertex != null) houses.vertex = toSiderealSwiss(houses.vertex, JD);
@@ -628,6 +645,7 @@ export interface SolarEclipseDetails {
   kind:             SolarEclipseKind;
   saros:            number;             // numéro de série Saros
   sarosMember:      number;             // rang dans la série
+  jdMaximum?:       number;             // JD UT du maximum (moteur de440)
 }
 
 export interface LunarEclipseDetails {
@@ -636,6 +654,7 @@ export interface LunarEclipseDetails {
   kind:             LunarEclipseKind;
   saros:            number;
   sarosMember:      number;
+  jdMaximum?:       number;             // JD UT du maximum (moteur de440)
 }
 
 function decodeSolarRflag(rflag: number, swe: any): SolarEclipseKind {

@@ -66,6 +66,14 @@ function ascOf(ramc: number, pole: number, eps: number): number {
   return n360(Math.atan2(Math.cos(t), -(Math.sin(t) * Math.cos(e) + Math.tan(pole * R) * Math.sin(e))) * D);
 }
 
+/**
+ * Vertex : intersection ouest du premier vertical et de l'écliptique, soit
+ * l'« ascendant » de l'horizon de l'antipode méridien (colatitude).
+ */
+function vertexOf(ramc: number, lat: number, eps: number): number {
+  return ascOf(ramc + 180, lat >= 0 ? 90 - lat : -90 - lat, eps);
+}
+
 /** Déclinaison d'un point de l'écliptique (degrés). */
 function declOf(lon: number, eps: number): number {
   return Math.asin(Math.sin(eps * R) * Math.sin(lon * R)) * D;
@@ -172,10 +180,24 @@ export function housesDe440(system: HouseSystem, JD: number, jdTT: number, lat: 
   const eps = trueObliquityDeg(jdTT);
   const ramc = n360(apparentSiderealTime(JD, jdTT) + lng);
   const mc = mcOf(ramc, eps);
-  const asc = ascOf(ramc, lat, eps);
-  // Vertex : intersection ouest du premier vertical et de l'écliptique,
-  // soit l'« ascendant » de l'horizon de l'antipode méridien (colatitude).
-  const vertex = ascOf(ramc + 180, lat >= 0 ? 90 - lat : -90 - lat, eps);
+  // DE440-ACCURACY-V1 : au-delà du cercle polaire, le point qui se lève passe
+  // par moments du côté ouest du méridien ; l'ordre des maisons s'inverserait
+  // (somme des arcs ≠ 360°). Comme swisseph, on garde l'Ascendant dans les
+  // 180° qui suivent le MC.
+  const rising = ascOf(ramc, lat, eps);
+  const flipped = n360(rising - mc) > 180;
+  const asc = flipped ? n360(rising + 180) : rising;
+  // Systèmes sans découpage utilisable → Porphyre, signalé par `system` :
+  //  - Placidus et Koch au-delà du cercle polaire (règle de swisseph) ;
+  //  - Regiomontanus et Campanus quand l'Ascendant a été retourné : leurs
+  //    maisons tournent alors à rebours du zodiaque (swisseph les rend telles
+  //    quelles en échangeant MC et FC), ce que houseOfLongitude ne sait pas lire.
+  const polar = Math.abs(lat) >= 90 - eps;
+  if (((system === "placidus" || system === "koch") && polar)
+    || ((system === "regiomontanus" || system === "campanus") && flipped)) {
+    return { cusps: quadrantCusps(asc, mc, porphyry(asc, mc)), asc, mc, vertex: vertexOf(ramc, lat, eps), system: "porphyry" };
+  }
+  const vertex = vertexOf(ramc, lat, eps);
 
   let effective: HouseSystem = system;
   let cusps: number[];

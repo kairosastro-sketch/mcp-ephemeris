@@ -272,6 +272,22 @@ export function calculateHousesByCoords(
 }
 
 /** Trouve la maison (1-12) d'une longitude donnée. */
+/**
+ * DE440-ACCURACY-V1 — cuspides en zodiaque sidéral. Retirer l'ayanamsa suffit
+ * pour les systèmes par quadrants et les maisons égales, mais les signes
+ * entiers se recomptent depuis 0° du signe SIDÉRAL de l'Ascendant.
+ */
+export function siderealCusps(
+  system: HouseSystem,
+  cusps: number[],
+  ascSidereal: number,
+  toSid: (lon: number) => number,
+): number[] {
+  if (system !== "whole_sign") return cusps.map(toSid);
+  const first = Math.floor(ascSidereal / 30) * 30;
+  return Array.from({ length: 12 }, (_, i) => (first + i * 30) % 360);
+}
+
 export function houseOfLongitude(lon: number, cusps: number[]): number {
   for (let i = 0; i < 12; i++) {
     const n = (i + 1) % 12;

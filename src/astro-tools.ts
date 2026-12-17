@@ -12,7 +12,7 @@
 // ============================================================
 
 import {
-  allPositions,
+  longitudeOf,
   isRetrograde,
   ASPECT_TYPES,
 } from "@astro-platform/ephemeris";
@@ -64,7 +64,7 @@ export function circularMidpoint(a: number, b: number): number {
 
 /** Longitude écliptique d'un corps à un JD (depuis le moteur actif). */
 export function bodyLongitude(key: string, jd: number): number | undefined {
-  return allPositions(jd)[key]?.longitude;
+  return longitudeOf(key, jd);
 }
 
 // ── Aspects croisés entre deux jeux de positions ───────────
@@ -155,7 +155,34 @@ export function compositePositions(
 }
 
 // ── Solveurs (bisection) ───────────────────────────────────
-const MAX_ITERS = 42; // ~2^-42 jour ≈ fraction de ms : largement suffisant
+// Pas initial ≤ 2 j : 2 / 2^28 j < 1 ms. Au-delà on paie des calculs de
+// positions pour rien (les bissections dominent le coût d'un scan lunaire).
+const MAX_ITERS = 28;
+
+// ── MCP-BOUNDS-V1 : plafonds de plage ──────────────────────
+// Les scans sont SYNCHRONES dans l'unique process Node de l'API : sans
+// plafond, une plage de 300 ans sur l'endpoint public (sans compte) gelait
+// tout le site pendant plusieurs minutes.
+/** Pas de scan (jours). Un signe lunaire dure ≥ 1,9 j ; deux stations sont
+ * séparées d'au moins 19 j (Mercure) : aucun événement n'est sauté. */
+export const INGRESS_STEP_DAYS = 1;
+export const STATION_STEP_DAYS = 2;
+/** Plage maximale (années) par requête. */
+export const MAX_INGRESS_YEARS = 30;
+export const MAX_MOON_INGRESS_YEARS = 3;
+export const MAX_STATION_YEARS = 30;
+
+/** Refuse une plage inversée, vide ou trop longue, avec un message actionnable. */
+export function assertScanRange(j0: number, j1: number, maxYears: number, what: string): void {
+  if (!(j1 > j0)) throw new Error("`end` doit être postérieur à `start`.");
+  // + 1 j : « N années » civiles peuvent dépasser N × 365,25 j d'une fraction de jour.
+  if (j1 - j0 > maxYears * JULIAN_YEAR + 1) {
+    throw new Error(
+      `Plage trop longue pour ${what} : ${maxYears} ans maximum par requête. ` +
+      "Découpe la période en plusieurs appels.",
+    );
+  }
+}
 
 /**
  * Bisection sur une fonction CONTINUE f, entre j0 (f<=0) et j1 (f>0).
@@ -267,10 +294,67 @@ export function findRetrogradeStations(
     const rCur = retro(jd);
     if (rCur !== rPrev) {
       const tJd = bisectFlip(retro, prev, jd);
-      out.push({ jd: tJd, station: retro(tJd + 1e-6) ? "retrograde" : "direct" });
+      // MCP-STATION-LABEL-V1 : le sens se lit sur l'état en fin de pas
+      // (rCur), pas sur retro(tJd + 1e-6). Près d'une station de Mars ou
+      // Jupiter la vitesse vaut ~1e-8 °/j : le point bissecté tombe à
+      // quelques microjours du vrai basculement et tJd + 1e-6 relisait
+      // l'ancien état, d'où des libellés inversés (Jupiter 13/12/2026,
+      // Mars 10/01/2027). Même règle que detectStationsForPlanet.
+      out.push({ jd: tJd, station: rCur ? "retrograde" : "direct" });
     }
     prev = jd;
     rPrev = rCur;
   }
   return out;
 }
+
+// ── MCP-WHEEL-PARITY-V1 : termes égyptiens ─────────────────
+// Même table que la roue 3D (apps/web/src/lib/astro/sky3d-chrome.ts) :
+// Ptolémée / Vettius Valens, pour chaque signe (Bélier → Poissons) les 5
+// segments [planète maîtresse, degré de fin dans le signe].
+export const EGYPTIAN_TERMS: ReadonlyArray<ReadonlyArray<readonly [string, number]>> = [
+  [["jupiter", 6], ["venus", 12], ["mercury", 20], ["mars", 25], ["saturn", 30]],
+  [["venus", 8], ["mercury", 14], ["jupiter", 22], ["saturn", 27], ["mars", 30]],
+  [["mercury", 6], ["jupiter", 12], ["venus", 17], ["mars", 24], ["saturn", 30]],
+  [["mars", 7], ["venus", 13], ["mercury", 19], ["jupiter", 26], ["saturn", 30]],
+  [["jupiter", 6], ["venus", 11], ["saturn", 18], ["mercury", 24], ["mars", 30]],
+  [["mercury", 7], ["venus", 17], ["jupiter", 21], ["mars", 28], ["saturn", 30]],
+  [["saturn", 6], ["mercury", 14], ["jupiter", 21], ["venus", 28], ["mars", 30]],
+  [["mars", 7], ["venus", 11], ["mercury", 19], ["jupiter", 24], ["saturn", 30]],
+  [["jupiter", 12], ["venus", 17], ["mercury", 21], ["saturn", 26], ["mars", 30]],
+  [["mercury", 7], ["jupiter", 14], ["venus", 22], ["saturn", 26], ["mars", 30]],
+  [["mercury", 7], ["venus", 13], ["jupiter", 20], ["mars", 25], ["saturn", 30]],
+  [["venus", 12], ["jupiter", 16], ["mercury", 19], ["mars", 28], ["saturn", 30]],
+];
+
+/** Terme égyptien d'une longitude : planète maîtresse + bornes (degrés dans le signe). */
+export function egyptianTermOf(lon: number): { maitre: string; debut: number; fin: number } {
+  const l = n360(lon);
+  const si = Math.min(11, Math.floor(l / 30));
+  const deg = l - si * 30;
+  let from = 0;
+  for (const [ruler, to] of EGYPTIAN_TERMS[si]) {
+    if (deg < to) return { maitre: ruler, debut: from, fin: to };
+    from = to;
+  }
+  const last = EGYPTIAN_TERMS[si][4];
+  return { maitre: last[0], debut: EGYPTIAN_TERMS[si][3][1], fin: 30 };
+}
+
+// ── MCP-WHEEL-PARITY-V1 : arc solaire ──────────────────────
+/**
+ * Arc solaire à l'instant `targetJd` : Soleil progressé (un jour = un an,
+ * même pas que get_secondary_progressions) − Soleil natal, cumulé sans saut
+ * à 0°. Même définition que la roue 3D (route GET /natal/:id/solar-arc).
+ */
+export function solarArcAt(natalJd: number, targetJd: number): { ageYears: number; arc: number } | undefined {
+  const ageYears = (targetJd - natalJd) / JULIAN_YEAR;
+  const natalSun = bodyLongitude("sun", natalJd);
+  const progSun = bodyLongitude("sun", natalJd + ageYears);
+  if (natalSun === undefined || progSun === undefined) return undefined;
+  // Le Soleil avance d'environ 1°/an : on ramène l'écart à l'arc cumulé attendu.
+  const approx = ageYears * 0.9856;
+  const arc = approx + wrap180(progSun - natalSun - approx);
+  return { ageYears, arc };
+}
+// MCP-WHEEL-PARITY-V1 applied

@@ -65,6 +65,7 @@ import {
   computeChartFromJDSwiss,
   computeCurrentSkySwiss,
   allPositionsSwiss,
+  longitudeSwiss,
   isRetrogradeSwiss,
   moonPhaseSwiss,
   equatorialPositionsSwiss, // ASTROCARTOGRAPHY-V1
@@ -86,6 +87,7 @@ import {
 import {
   computeChartFromJDDe440,
   allPositionsDe440,
+  longitudeDe440,
   isRetrogradeDe440,
   moonPhaseDe440,
   equatorialPositionsDe440,
@@ -378,6 +380,19 @@ export function allPositions(JD: number): Record<string, PlanetPosition> {
 
   // `fresh` n'est aliasé par personne : on peut le rendre tel quel.
   return fresh;
+}
+
+/**
+ * MCP-BOUNDS-V1 : longitude d'un seul corps. Les recherches d'événements
+ * (ingrès, retours) échantillonnent des milliers d'instants pour UN corps :
+ * on évite de calculer tous les autres. Mêmes valeurs que allPositions().
+ */
+export function longitudeOf(key: string, JD: number): number | undefined {
+  const engine = engineAt(JD);
+  const lon = engine === "de440" ? longitudeDe440(key, JD)
+    : engine === "swisseph" ? longitudeSwiss(key, JD)
+    : undefined;
+  return lon ?? allPositions(JD)[key]?.longitude;
 }
 
 /** Statut rétrograde d'un corps — routé. */

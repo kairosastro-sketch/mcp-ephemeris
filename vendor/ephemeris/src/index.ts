@@ -11,6 +11,7 @@ export {
   computeChartFromJD,      // ✦ entrée canonique (routée)
   computeCurrentSky,       // ✦ routée
   allPositions,            // ✦ routé (C3-FIX)
+  longitudeOf,             // ✦ routé, un seul corps (MCP-BOUNDS-V1)
   isRetrograde,            // ✦ routé (C3-FIX)
   moonPhase,               // ✦ routé (C3-FIX)
   equatorialPositions,     // ✦ routé (ASTROCARTOGRAPHY-V1)

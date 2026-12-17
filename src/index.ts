@@ -51,6 +51,12 @@ import {
   findLongitudeReturn,
   findIngresses,
   findRetrogradeStations,
+  assertScanRange,
+  INGRESS_STEP_DAYS,
+  STATION_STEP_DAYS,
+  MAX_INGRESS_YEARS,
+  MAX_MOON_INGRESS_YEARS,
+  MAX_STATION_YEARS,
 } from "./astro-tools.js";
 
 // Défauts pour l'usage autonome (npx) : pas de Redis (aucune infra requise),
@@ -70,6 +76,29 @@ function parseUtc(datetime: string): Date {
     throw new Error(`datetime invalide : "${datetime}" (attendu ISO 8601, ex. 2026-07-18T14:00:00Z)`);
   }
   return d;
+}
+
+/**
+ * DE440-ACCURACY-V1 : naissance locale → UTC. La longitude est transmise pour
+ * les naissances d'avant l'heure standard (temps moyen du lieu, pas celui de
+ * la capitale) : même résultat que le thème du site.
+ */
+function birthToUtc(b: { date: string; time: string; timezone: string; longitude: number }) {
+  return localToUTC(b.date, b.time, b.timezone, { longitude: b.longitude });
+}
+
+/**
+ * DE440-ACCURACY-V1 : moteur ayant RÉELLEMENT calculé ces instants. Hors de
+ * 1850-2150, DE440 rend la main : « de440+swisseph » si les deux ont servi.
+ */
+function engineLabel(...jds: number[]): string {
+  return [...new Set(jds.map(getEngineAt))].join("+");
+}
+
+/** Vrai si YYYY-MM-DD désigne un jour qui existe. */
+function isCalendarDate(date: string): boolean {
+  const d = new Date(`${date}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(date);
 }
 
 /** Nom de signe FR depuis une longitude écliptique. */
@@ -114,8 +143,8 @@ const RETRO_BODY_ENUM = z.enum([
 // ── Serveur MCP ────────────────────────────────────────────
 
 const server = new McpServer({
-  name: "llmastro-ephemeris",
-  version: "0.2.0",
+  name: "ludivin-ephemeris",
+  version: "0.3.0",
 });
 
 // ────────────────────────────────────────────────────────────
@@ -176,7 +205,7 @@ server.tool(
     return jsonResult({
       instant: new Date().toISOString(),
       jd: chart.JD,
-      moteur: getActiveEngine(),
+      moteur: engineLabel(chart.JD),
       retrogrades: chart.retrogrades,
       phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
       corps: formatPlanets(chart.planets),
@@ -223,7 +252,7 @@ server.tool(
         "en repli AstraCore, Regiomontanus/Campanus/Koch passent en Placidus (signalé par le champ systemeMaisons retourné)."),
   },
   async ({ date, time, timezone, latitude, longitude, zodiac, houseSystem }) => {
-    const { jdUT, utcISO, offsetMinutes } = localToUTC(date, time, timezone);
+    const { jdUT, utcISO, offsetMinutes } = birthToUtc({ date, time, timezone, longitude });
     const opts: {
       zodiac?: "tropical" | "sidereal";
       houseSystem?: "placidus" | "equal" | "whole_sign" | "koch" | "porphyry" | "regiomontanus" | "campanus";
@@ -266,15 +295,16 @@ server.tool(
       .describe("Instant du transit en ISO UTC (défaut : maintenant), ex. \"2026-07-19T09:00:00Z\"."),
   },
   async ({ date, time, timezone, latitude, longitude, datetime }) => {
-    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
     const natal = computeChartFromJD(natalJd, latitude, longitude).planets;
     const transitDate = datetime ? parseUtc(datetime) : new Date();
-    const transit = allPositions(dateToJd(transitDate));
+    const transitJd = dateToJd(transitDate);
+    const transit = allPositions(transitJd);
     const aspects = crossAspects(transit, natal);
     return jsonResult({
       naissance: { date, time, timezone },
       instantTransit: transitDate.toISOString(),
-      moteur: getActiveEngine(),
+      moteur: engineLabel(natalJd, transitJd),
       nbAspects: aspects.length,
       aspects: aspects.map((a) => ({
         planeteTransit: a.a, aspect: a.typeFr, symbole: a.symbol,
@@ -294,11 +324,12 @@ server.tool(
     personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
   },
   async ({ personA, personB }) => {
-    const a = computeChartFromJD(localToUTC(personA.date, personA.time, personA.timezone).jdUT, personA.latitude, personA.longitude).planets;
-    const b = computeChartFromJD(localToUTC(personB.date, personB.time, personB.timezone).jdUT, personB.latitude, personB.longitude).planets;
+    const jdA = birthToUtc(personA).jdUT, jdB = birthToUtc(personB).jdUT;
+    const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
+    const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
     const aspects = crossAspects(a, b);
     return jsonResult({
-      moteur: getActiveEngine(),
+      moteur: engineLabel(jdA, jdB),
       resume: toneSummary(aspects),
       aspects: aspects.map((x) => ({
         planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
@@ -318,10 +349,11 @@ server.tool(
     personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
   },
   async ({ personA, personB }) => {
-    const a = computeChartFromJD(localToUTC(personA.date, personA.time, personA.timezone).jdUT, personA.latitude, personA.longitude).planets;
-    const b = computeChartFromJD(localToUTC(personB.date, personB.time, personB.timezone).jdUT, personB.latitude, personB.longitude).planets;
+    const jdA = birthToUtc(personA).jdUT, jdB = birthToUtc(personB).jdUT;
+    const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
+    const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
     return jsonResult({
-      moteur: getActiveEngine(),
+      moteur: engineLabel(jdA, jdB),
       corpsComposite: compositePositions(a, b).map((c) => ({
         corps: c.corps, longitude: c.longitude, signe: SIGNS_FR[c.signIdx] ?? null,
       })),
@@ -339,7 +371,7 @@ server.tool(
     targetDate: z.string().describe("Date pour laquelle progresser le thème, format YYYY-MM-DD."),
   },
   async ({ date, time, timezone, latitude, longitude, targetDate }) => {
-    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
     const targetJd = dateToJd(parseUtc(targetDate + "T00:00:00Z"));
     const ageYears = (targetJd - natalJd) / JULIAN_YEAR;
     // Un jour après la naissance représente une année : on avance le JD natal
@@ -351,7 +383,7 @@ server.tool(
       dateCible: targetDate,
       ageAnnees: Number(ageYears.toFixed(2)),
       jdProgresse: progressedJd,
-      moteur: getActiveEngine(),
+      moteur: engineLabel(progressedJd),
       note: "Positions progressées (jour = an). Les maisons progressées ne sont pas incluses (méthode variable selon l'école).",
       corpsProgresses: formatPlanets(prog),
     });
@@ -370,7 +402,7 @@ server.tool(
     returnLongitude: z.number().min(-180).max(180).optional().describe("Longitude du lieu au moment du retour (défaut : lieu de naissance)."),
   },
   async ({ date, time, timezone, latitude, longitude, year, returnLatitude, returnLongitude }) => {
-    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
     const natalSun = bodyLongitude("sun", natalJd);
     if (natalSun == null) throw new Error("Soleil natal introuvable (moteur).");
     const natalYear = Number(date.slice(0, 4));
@@ -386,7 +418,7 @@ server.tool(
       lieuRetour: { latitude: lat, longitude: lng },
       instantRetourUTC: jdToDate(returnJd).toISOString(),
       jd: returnJd,
-      moteur: getActiveEngine(),
+      moteur: engineLabel(natalJd, returnJd),
       ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
       milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
       corps: formatPlanets(chart.planets),
@@ -405,7 +437,7 @@ server.tool(
     after: z.string().optional().describe("Chercher le retour après cet instant ISO UTC (défaut : maintenant)."),
   },
   async ({ date, time, timezone, latitude, longitude, after }) => {
-    const { jdUT: natalJd } = localToUTC(date, time, timezone);
+    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
     const natalMoon = bodyLongitude("moon", natalJd);
     if (natalMoon == null) throw new Error("Lune natale introuvable (moteur).");
     const fromJd = dateToJd(after ? parseUtc(after) : new Date());
@@ -417,7 +449,7 @@ server.tool(
       apres: jdToDate(fromJd).toISOString(),
       instantRetourUTC: jdToDate(returnJd).toISOString(),
       jd: returnJd,
-      moteur: getActiveEngine(),
+      moteur: engineLabel(natalJd, returnJd),
       ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
       corps: formatPlanets(chart.planets),
     });
@@ -436,18 +468,18 @@ server.tool(
   {
     body: BODY_ENUM.describe("Corps à suivre."),
     start: z.string().describe("Début de la plage, ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
-    end: z.string().describe("Fin de la plage, ISO UTC. Plage max conseillée : quelques années."),
+    end: z.string().describe(`Fin de la plage, ISO UTC. Plage maximale : ${MAX_INGRESS_YEARS} ans (${MAX_MOON_INGRESS_YEARS} ans pour la Lune).`),
   },
   async ({ body, start, end }) => {
     const j0 = dateToJd(parseUtc(start));
     const j1 = dateToJd(parseUtc(end));
-    if (j1 <= j0) throw new Error("`end` doit être postérieur à `start`.");
-    const step = body === "moon" ? 0.25 : 1.0; // la Lune change de signe tous les ~2,3 j
-    const events = findIngresses(body, j0, j1, step);
+    if (body === "moon") assertScanRange(j0, j1, MAX_MOON_INGRESS_YEARS, "les ingrès de la Lune");
+    else assertScanRange(j0, j1, MAX_INGRESS_YEARS, "les ingrès");
+    const events = findIngresses(body, j0, j1, INGRESS_STEP_DAYS);
     return jsonResult({
       corps: body,
       plage: { start: parseUtc(start).toISOString(), end: parseUtc(end).toISOString() },
-      moteur: getActiveEngine(),
+      moteur: engineLabel(j0, j1),
       nbIngres: events.length,
       ingres: events.map((e) => ({
         dateUTC: jdToDate(e.jd).toISOString(),
@@ -466,17 +498,17 @@ server.tool(
   {
     body: RETRO_BODY_ENUM.describe("Corps à suivre (Mercure→Pluton)."),
     start: z.string().describe("Début de la plage, ISO UTC."),
-    end: z.string().describe("Fin de la plage, ISO UTC."),
+    end: z.string().describe(`Fin de la plage, ISO UTC. Plage maximale : ${MAX_STATION_YEARS} ans.`),
   },
   async ({ body, start, end }) => {
     const j0 = dateToJd(parseUtc(start));
     const j1 = dateToJd(parseUtc(end));
-    if (j1 <= j0) throw new Error("`end` doit être postérieur à `start`.");
-    const stations = findRetrogradeStations(body, j0, j1, 0.5);
+    assertScanRange(j0, j1, MAX_STATION_YEARS, "les stations");
+    const stations = findRetrogradeStations(body, j0, j1, STATION_STEP_DAYS);
     return jsonResult({
       corps: body,
       plage: { start: parseUtc(start).toISOString(), end: parseUtc(end).toISOString() },
-      moteur: getActiveEngine(),
+      moteur: engineLabel(j0, j1),
       nbStations: stations.length,
       stations: stations.map((s) => ({
         dateUTC: jdToDate(s.jd).toISOString(),
@@ -506,8 +538,9 @@ server.tool(
       moteur: getEngineAt(jd),
       type: kind,
       details,
+      ...(details?.jdMaximum != null ? { maximumUTC: jdToDate(details.jdMaximum).toISOString() } : {}),
       note: details == null
-        ? "Détail indisponible : date sans éclipse, ou hors 1850-2150 sans l'addon swisseph."
+        ? "Aucune éclipse dont le maximum tombe à moins de 24 h de cet instant (ou hors 1850-2150 sans l'addon swisseph)."
         : undefined,
     });
   },
@@ -533,7 +566,7 @@ server.tool(
       depuis: parseUtc(from).toISOString(),
       sens: back ? "précédente" : "prochaine",
       type: kind,
-      moteur: getEngineAt(jd),
+      moteur: getEngineAt(jd) === "de440" && ecl ? getEngineAt(ecl.jdMaximum) : getEngineAt(jd),
       eclipse: ecl == null ? null : {
         ...ecl,
         maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
@@ -590,6 +623,7 @@ server.tool(
     date: z.string().describe("Date de naissance locale, format YYYY-MM-DD."),
   },
   async ({ date }) => {
+    if (!isCalendarDate(date)) throw new Error(`date invalide : "${date}" (attendu YYYY-MM-DD, jour existant)`);
     return jsonResult({ date, cheminDeVie: computeLifePath(date) });
   },
 );
@@ -610,6 +644,8 @@ server.tool(
 // C'est l'angle « autorité prouvée » : on ne se contente pas de calculer, on
 // PROUVE que nos positions matchent la référence mondiale (JPL Horizons).
 const HORIZONS_API = "https://ssd.jpl.nasa.gov/api/horizons.api";
+/** MCP-BOUNDS-V1 : un Horizons muet ne doit pas bloquer l'outil. */
+const HORIZONS_TIMEOUT_MS = 10_000;
 const HORIZONS_CMD: Record<string, string> = {
   sun: "10", moon: "301", mercury: "199", venus: "299", mars: "4",
   jupiter: "5", saturn: "6", uranus: "7", neptune: "8", pluto: "9",
@@ -626,7 +662,7 @@ async function horizonsLongitude(command: string, jd: number): Promise<number> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 400 * attempt));
-    const res = await fetch(`${HORIZONS_API}?${params}`);
+    const res = await fetch(`${HORIZONS_API}?${params}`, { signal: AbortSignal.timeout(HORIZONS_TIMEOUT_MS) });
     if (res.status === 503 || res.status === 429) { lastErr = new Error(`HTTP ${res.status}`); continue; }
     if (!res.ok) throw new Error(`Horizons HTTP ${res.status} (COMMAND=${command})`);
     const text = await res.text();
@@ -653,13 +689,13 @@ server.tool(
     "au même instant, et donne l'écart en secondes d'arc. Nécessite un accès réseau.",
   {
     datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-19T00:00:00Z\"."),
-    bodies: z.array(BODY_ENUM).optional()
+    bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
       .describe("Sous-ensemble de corps à valider (défaut : les 10 classiques)."),
   },
   async ({ datetime, bodies }) => {
     const jd = dateToJd(parseUtc(datetime));
     const ours = allPositions(jd);
-    const keys = bodies ?? Object.keys(HORIZONS_CMD);
+    const keys = bodies ? [...new Set(bodies)] : Object.keys(HORIZONS_CMD);
     const rows = await Promise.all(
       keys.map(async (k) => {
         try {

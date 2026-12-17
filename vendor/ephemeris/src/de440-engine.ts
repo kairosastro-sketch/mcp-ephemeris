@@ -37,6 +37,7 @@ import {
   partOfFortune,
   computeHermeticLots,
   houseOfLongitude,
+  siderealCusps,
   n360,
 } from "./astro-engine.js";
 import { type EquatorialCoord, eclipticToEquatorial } from "./astrocartography.js";
@@ -87,8 +88,10 @@ export function ensureDe440Loaded(): boolean {
   try {
     const f = loadCompactFile(found);
     _eph = f.ephemeris;
-    // Bornes en JD TT ; on garde une marge de ΔT (≤ 2 min sur la période)
-    _range = { start: f.startJd + 0.01, end: f.endJd - 0.01 };
+    // Bornes en JD TT. Au début, le temps de lumière fait lire la position de
+    // la cible AVANT l'instant demandé (Pluton : jusqu'à 0,29 j) ; aux deux
+    // bouts, la vitesse demande ± H.
+    _range = { start: f.startJd + 0.35, end: f.endJd - 0.02 };
     return true;
   } catch (err) {
     _loadError = err instanceof Error ? err.message : String(err);
@@ -200,6 +203,17 @@ function position(key: string, jdTT: number): PlanetPosition {
     retrograde: speed < 0,
     speed,
   };
+}
+
+/**
+ * MCP-BOUNDS-V1 : longitude d'UN corps, sans vitesse ni les autres corps.
+ * Même valeur que allPositionsDe440(JD)[key].longitude ; undefined si la
+ * clé n'est pas calculée par ce moteur.
+ */
+export function longitudeDe440(key: string, JD: number): number | undefined {
+  const known = key === "northNode" || key === "lilith" || key === "lilithTrue"
+    || (BODY_KEYS as readonly string[]).includes(key);
+  return known ? lonAt(key, JD + deltaT(JD) / 86400) : undefined;
 }
 
 /** Toutes les positions géocentriques apparentes pour un JD UT. */
@@ -345,8 +359,8 @@ export function computeChartFromJDDe440(
   //    passent en Porphyre (signalé par houses.system)
   const houses = housesDe440(houseSystem, JD, JD + deltaT(JD) / 86400, latitude, longitude);
   if (zodiac === "sidereal") {
-    houses.cusps = houses.cusps.map(c => toSidereal(c, JD));
     houses.asc   = toSidereal(houses.asc, JD);
+    houses.cusps = siderealCusps(houseSystem, houses.cusps, houses.asc, c => toSidereal(c, JD));
     houses.mc    = toSidereal(houses.mc,  JD);
     if (houses.vertex != null) houses.vertex = toSidereal(houses.vertex, JD);
   }

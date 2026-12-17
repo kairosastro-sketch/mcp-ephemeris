@@ -54,6 +54,7 @@ import {
   calculateHouses,
   calculateHousesByCoords,
   houseOfLongitude,
+  siderealCusps,
   type HouseSet,
 } from "./houses.js";
 import { calculateAspects, type Aspect } from "./aspects.js";
@@ -75,6 +76,7 @@ export {
   calculateHouses,
   calculateHousesByCoords,
   houseOfLongitude,
+  siderealCusps,
 } from "./houses.js";
 export type { HouseSet } from "./houses.js";
 export { ASPECT_TYPES, MINOR_ASPECT_TYPES, calculateAspects } from "./aspects.js";
@@ -432,8 +434,8 @@ export function computeChartFromJD(
   // 3. Maisons — version coord-directe (pas de lookup CITIES)
   const houses = calculateHousesByCoords(houseSystem, JD, latitude, longitude);
   if (zodiac === "sidereal") {
-    houses.cusps = houses.cusps.map(c => toSidereal(c, JD));
     houses.asc   = toSidereal(houses.asc, JD);
+    houses.cusps = siderealCusps(houseSystem, houses.cusps, houses.asc, c => toSidereal(c, JD));
     houses.mc    = toSidereal(houses.mc,  JD);
   }
 
@@ -544,8 +546,8 @@ export function computeChart(
   // 3. Maisons
   const houses = calculateHouses(houseSystem, JD, city);
   if (zodiac === "sidereal") {
-    houses.cusps = houses.cusps.map(c => toSidereal(c, JD));
     houses.asc   = toSidereal(houses.asc, JD);
+    houses.cusps = siderealCusps(houseSystem, houses.cusps, houses.asc, c => toSidereal(c, JD));
     houses.mc    = toSidereal(houses.mc,  JD);
   }
 

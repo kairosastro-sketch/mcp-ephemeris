@@ -38,6 +38,7 @@ export function combine(spk: SpkFile, extra: ChebSeries[] = []): Ephemeris {
 
 const C_KMS = 299792.458;
 const AU_KM = 149597870.7;
+const SUN_RADIUS_AU = 696000 / AU_KM;
 const D = 180 / Math.PI;
 
 /** Codes NAIF des corps astrologiques présents dans DE440. */
@@ -178,7 +179,13 @@ function apparentDirection(eph: Ephemeris, body: number, jdTT: number): { pn: V3
   if (body !== 10) {
     const q = unit(sub(target, posAt(10, et - tau)));
     const qpe: V3 = [q[0] + e[0], q[1] + e[1], q[2] + e[2]];
-    const w = SRS / em / Math.max(dot(q, qpe), 1e-9);
+    // DE440-ACCURACY-V1 : la formule vaut pour un rayon passant HORS du Soleil.
+    // Pour une planète cachée derrière le disque, elle explose (6″) et créait
+    // une fausse rétrogradation d'une heure (Neptune, 30/01/2003) : on la fait
+    // décroître jusqu'à 0 au centre, sans saut au bord du disque.
+    const impact = norm(cross(pn, e)) * em / SUN_RADIUS_AU;
+    const inside = impact < 1 ? impact * impact : 1;
+    const w = inside * SRS / em / Math.max(dot(q, qpe), 1e-9);
     const peq = cross(pn, cross(e, q));
     pn = unit([pn[0] + w * peq[0], pn[1] + w * peq[1], pn[2] + w * peq[2]]);
   }

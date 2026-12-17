@@ -341,6 +341,8 @@ function chartCacheKey(args: {
   // SHA-1 pour ne pas déclencher les scanners de sécurité sur le flux de
   // données natales.
   const hash = createHash("sha256").update(payload).digest("hex").slice(0, 16);
+  // v9 : DE440-ACCURACY-V1 — maisons polaires et sidérales en signes entiers
+  //      corrigées : on invalide les thèmes v8 déjà calculés.
   // v8 : NATAL-EXPOSE-V1 — le payload gagne dignity/lunation/weight/patterns.
   //      On invalide les v7 (sans ces champs) pour que la page natale refondue
   //      les affiche dès le déploiement, sans attendre l'expiration du TTL.
@@ -348,7 +350,7 @@ function chartCacheKey(args: {
   // v6 : TIME-UTC-LMT-V1 change le JD des naissances pré-heure-standard —
   // on invalide les thèmes v5 mis en cache avec l'ancien LMT (méridien
   // de zone) plutôt que celui du lieu de naissance.
-  return `chart:v8:${args.natalId}:${hash}`;
+  return `chart:v9:${args.natalId}:${hash}`;
 }
 
 /**
@@ -356,7 +358,7 @@ function chartCacheKey(args: {
  * À appeler depuis le handler `PATCH /natal/:id`.
  */
 export function chartCacheKeyPrefix(natalId: string): string {
-  return `chart:v8:${natalId}:`;
+  return `chart:v9:${natalId}:`;
 }
 
 // ──────────────────────────────────────────────────────────
