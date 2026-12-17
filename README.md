@@ -36,7 +36,7 @@ configuration.
 
 ## Tools exposed
 
-**19 tools**, all backed by the same server-side computed engine.
+**20 tools**, all backed by the same server-side computed engine.
 
 ### Positions & sky
 | Tool | Input | Output |
@@ -49,11 +49,12 @@ configuration.
 ### Natal chart & relationships
 | Tool | Input | Output |
 |---|---|---|
-| `get_natal_chart` | birth + `zodiac` (tropical/sidereal), `houseSystem` (7 systems) | full chart: houses, aspects, ASC/MC, moon phase, Hermetic Lots |
-| `get_transits` | birth + optional `datetime` | transit→natal aspects, sorted by orb |
+| `get_natal_chart` | birth + `zodiac` (tropical/sidereal), `houseSystem` (7 systems) | full chart: houses and cusps, aspects, ASC/MC, moon phase, Hermetic Lots, Egyptian terms |
+| `get_transits` | birth + optional `datetime` | transit→natal aspects (planets, ASC, MC), sorted by orb |
 | `get_synastry` | two births | inter-chart aspects + harmony/tension summary |
 | `get_composite_chart` | two births | midpoint composite chart |
 | `get_secondary_progressions` | birth + `targetDate` | progressed positions ("a day for a year") |
+| `get_solar_arc` | birth + `targetDate` | solar arc, directed points + contacts within 1° |
 | `get_solar_return` | birth + `year` (+ optional place) | instant + chart of the solar return |
 | `get_lunar_return` | birth + optional `after` | instant + chart of the next lunar return |
 

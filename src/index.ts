@@ -57,6 +57,8 @@ import {
   MAX_INGRESS_YEARS,
   MAX_MOON_INGRESS_YEARS,
   MAX_STATION_YEARS,
+  egyptianTermOf,
+  solarArcAt,
 } from "./astro-tools.js";
 
 // Défauts pour l'usage autonome (npx) : pas de Redis (aucune infra requise),
@@ -240,7 +242,8 @@ server.tool(
 // Tool — thème natal complet (avec choix zodiaque + système de maisons)
 server.tool(
   "get_natal_chart",
-  "Thème natal complet : positions en maisons, aspects, ASC/MC, phase lunaire, Lots hermétiques. " +
+  "Thème natal complet : positions en maisons, cuspides des 12 maisons, aspects, ASC/MC, phase lunaire, " +
+    "Lots hermétiques, et le terme égyptien (Ptolémée/Valens) de chaque corps et angle. " +
     "Prend une date/heure LOCALE + fuseau IANA + coordonnées. Zodiaque tropical (défaut) ou sidéral " +
     "(Lahiri), et système de maisons au choix (Placidus par défaut).",
   {
@@ -265,9 +268,22 @@ server.tool(
       utcISO,
       offsetMinutes,
       jd: jdUT,
-      moteur: getEngineAt(jdUT),
-      ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
-      milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
+      moteur: engineLabel(jdUT),
+      // MCP-WHEEL-PARITY-V1 : même contenu que la roue 3D du thème (cuspides, termes).
+      ascendant: {
+        longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0),
+        terme: egyptianTermOf(chart.houses.asc ?? 0).maitre,
+      },
+      milieuDuCiel: {
+        longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0),
+        terme: egyptianTermOf(chart.houses.mc ?? 0).maitre,
+      },
+      cuspides: (chart.houses.cusps ?? []).map((c: number, i: number) => ({
+        maison: i + 1,
+        longitude: Number(n360(c).toFixed(4)),
+        signe: signOf(c),
+        degreDansSigne: Number((n360(c) % 30).toFixed(4)),
+      })),
       // systemeMaisons = ce qui a RÉELLEMENT été calculé (chart.houses.system).
       // Diffère du demandé quand un système swiss-only (koch/regiomontanus/
       // campanus) retombe sur Placidus en mode AstraCore — honnêteté explicite.
@@ -277,9 +293,10 @@ server.tool(
       ayanamsa: chart.ayanamsa,
       phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
       retrogrades: chart.retrogrades,
-      corps: formatPlanets(chart.planets),
+      corps: formatPlanets(chart.planets).map((p) => ({ ...p, terme: egyptianTermOf(p.longitude).maitre })),
       aspects: chart.aspects,
       lotsHermetiques: chart.lots,
+      noteTermes: "terme = planète maîtresse du terme égyptien (bornes de Ptolémée / Vettius Valens).",
     });
   },
 );
@@ -288,7 +305,8 @@ server.tool(
 server.tool(
   "get_transits",
   "Transits croisés au thème natal : aspects entre les planètes qui transitent (aujourd'hui ou à une " +
-    "date donnée) et les planètes de naissance, triés par orbe. Le cœur des « prévisions ».",
+    "date donnée) et les planètes de naissance ainsi que l'Ascendant et le Milieu du Ciel natals, " +
+    "triés par orbe. Le cœur des « prévisions ».",
   {
     ...BIRTH_SHAPE,
     datetime: z.string().optional()
@@ -296,11 +314,18 @@ server.tool(
   },
   async ({ date, time, timezone, latitude, longitude, datetime }) => {
     const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
-    const natal = computeChartFromJD(natalJd, latitude, longitude).planets;
+    const natalChart = computeChartFromJD(natalJd, latitude, longitude);
+    const natal = natalChart.planets;
     const transitDate = datetime ? parseUtc(datetime) : new Date();
     const transitJd = dateToJd(transitDate);
     const transit = allPositions(transitJd);
-    const aspects = crossAspects(transit, natal);
+    // MCP-WHEEL-PARITY-V1 : l'Ascendant et le Milieu du Ciel natals sont des
+    // cibles de transit comme les planètes (même table d'aspects, mêmes orbes).
+    const angles: Record<string, { longitude: number }> = {};
+    if (Number.isFinite(natalChart.houses.asc)) angles.ascendant = { longitude: natalChart.houses.asc };
+    if (Number.isFinite(natalChart.houses.mc)) angles.milieuDuCiel = { longitude: natalChart.houses.mc };
+    const aspects = [...crossAspects(transit, natal), ...crossAspects(transit, angles)]
+      .sort((x, y) => x.orb - y.orb);
     return jsonResult({
       naissance: { date, time, timezone },
       instantTransit: transitDate.toISOString(),
@@ -386,6 +411,51 @@ server.tool(
       moteur: engineLabel(progressedJd),
       note: "Positions progressées (jour = an). Les maisons progressées ne sont pas incluses (méthode variable selon l'école).",
       corpsProgresses: formatPlanets(prog),
+    });
+  },
+);
+
+// Tool — arc solaire : points natals dirigés + contacts dirigé→natal
+server.tool(
+  "get_solar_arc",
+  "Directions en arc solaire à une date cible : tous les points natals (planètes, ASC, MC) avancent " +
+    "de l'arc parcouru par le Soleil progressé (≈ 1° par an de vie). Renvoie l'arc, les positions " +
+    "dirigées et les contacts dirigé→natal à moins de 1° (orbe classique des directions).",
+  {
+    ...BIRTH_SHAPE,
+    targetDate: z.string().describe("Date pour laquelle diriger le thème, format YYYY-MM-DD."),
+  },
+  async ({ date, time, timezone, latitude, longitude, targetDate }) => {
+    const { jdUT: natalJd } = birthToUtc({ date, time, timezone, longitude });
+    const targetJd = dateToJd(parseUtc(targetDate + "T00:00:00Z"));
+    const sa = solarArcAt(natalJd, targetJd);
+    if (!sa) throw new Error("Longitude du Soleil indisponible.");
+    const chart = computeChartFromJD(natalJd, latitude, longitude);
+    const natal: Record<string, { longitude: number }> = {};
+    for (const [k, p] of Object.entries(chart.planets as Record<string, { longitude: number }>)) {
+      natal[k] = { longitude: p.longitude };
+    }
+    if (Number.isFinite(chart.houses.asc)) natal.ascendant = { longitude: chart.houses.asc };
+    if (Number.isFinite(chart.houses.mc)) natal.milieuDuCiel = { longitude: chart.houses.mc };
+    const directed: Record<string, { longitude: number }> = {};
+    for (const [k, p] of Object.entries(natal)) directed[k] = { longitude: n360(p.longitude + sa.arc) };
+    const contacts = crossAspects(directed, natal).filter((a) => a.orb <= 1);
+    return jsonResult({
+      naissance: { date, time, timezone, latitude, longitude },
+      dateCible: targetDate,
+      ageAnnees: Number(sa.ageYears.toFixed(2)),
+      arcSolaire: Number(sa.arc.toFixed(4)),
+      moteur: engineLabel(natalJd, natalJd + sa.ageYears),
+      pointsDiriges: Object.entries(directed).map(([k, p]) => ({
+        point: k,
+        longitude: Number(p.longitude.toFixed(4)),
+        signe: signOf(p.longitude),
+        degreDansSigne: Number((p.longitude % 30).toFixed(4)),
+      })),
+      contacts: contacts.map((a) => ({
+        pointDirige: a.a, aspect: a.typeFr, symbole: a.symbol,
+        pointNatal: a.b, orbe: a.orb,
+      })),
     });
   },
 );
