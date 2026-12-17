@@ -18,7 +18,7 @@
     "llm",
     "claude"
   ],
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "MIT",
   "homepage": "https://ludivin.com/notre-moteur",
   "repository": {
     "type": "git",
@@ -59,8 +59,7 @@
     "zod": "^3.23.8"
   },
   "optionalDependencies": {
-    "redis": "^6.0.0",
-    "swisseph": "^0.5.17"
+    "redis": "^6.0.0"
   },
   "devDependencies": {
     "@astro-platform/ephemeris": "file:vendor/ephemeris",

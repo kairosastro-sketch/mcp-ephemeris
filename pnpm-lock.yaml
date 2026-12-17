@@ -21,9 +21,6 @@ importers:
       redis:
         specifier: ^6.0.0
         version: 6.1.0
-      swisseph:
-        specifier: ^0.5.17
-        version: 0.5.17
     devDependencies:
       '@astro-platform/ephemeris':
         specifier: file:vendor/ephemeris

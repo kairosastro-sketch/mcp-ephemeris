@@ -73,7 +73,7 @@ configuration.
 | `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
 | `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds — network required |
 
-*(swisseph)* = computed by `de440` for 1850-2150; outside that range, requires the optional Swiss Ephemeris addon (returns `null` without it).
+*(swisseph)* = computed by `de440` for 1850-2150; outside that range, requires the Swiss Ephemeris addon, installed separately (returns `null` without it).
 
 ## Precision
 
@@ -110,8 +110,10 @@ Computation is routed by the `ASTRO_ENGINE` variable:
 
 - **`de440`** (default) — JPL DE440 in pure TypeScript, data file shipped in
   the package (1.9 MB), covers **1850-2150**. Works everywhere Node runs.
-- **`swisseph`** — Swiss Ephemeris (Moshier mode), optional native addon,
-  arcsecond-level precision. Used for dates outside 1850-2150 when installed.
+- **`swisseph`** — Swiss Ephemeris (Moshier mode), native addon **not
+  installed by the package** (AGPL, see License): add it yourself with
+  `npm install swisseph` in the directory you start the server from.
+  Arcsecond-level precision; used for dates outside 1850-2150.
 - **`astracore`** — in-house pure-TypeScript engine (VSOP/Meeus), last-resort
   fallback. **Not precise**: planets can be off by around a degree (several
   degrees for Mars), which can flip a sign near a cusp.
@@ -128,8 +130,8 @@ The server runs **on your machine**: your birth data is sent nowhere. Only
 ## Requirements
 
 - Node.js ≥ 20.
-- Nothing else for 1850-2150. For other dates, the optional `swisseph` addon
-  needs a C++ build chain (`python3`, `make`, a compiler).
+- Nothing else for 1850-2150. For other dates, `swisseph` (installed
+  separately) needs a C++ build chain (`python3`, `make`, a compiler).
 
 ## About
 
@@ -138,16 +140,13 @@ about the precision and architecture: <https://ludivin.com/notre-moteur>.
 
 ## License
 
-**Free for non-commercial use** (personal, research, education, non-profit
-organizations) — under the
-[PolyForm Noncommercial 1.0.0](./LICENSE) license.
+[MIT](./LICENSE) — free for any use, including commercial.
 
-**Commercial / professional use: a paid license is required.** To obtain one,
-contact KAIROSAST LTD via <https://ludivin.com/contact>.
-
-Note: the optional `swisseph` dependency (Swiss Ephemeris, Astrodienst) has its
-own license (AGPL or a commercial Swiss Ephemeris license) and is not covered by
-this one. Professional use must comply with it separately.
+Note: the `swisseph` addon (Swiss Ephemeris, Astrodienst) is
+not covered by this license and is not installed with the package. If you add
+it, it comes under its own terms: AGPL-3.0, or a commercial Swiss Ephemeris license.
+Without it, the package uses only MIT code, BSD-licensed ERFA routines and
+public JPL data.
 
 Third-party notices (JPL DE440 / Horizons data, ERFA BSD license) are in
 [`NOTICE`](./NOTICE).
