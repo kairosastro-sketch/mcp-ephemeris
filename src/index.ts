@@ -146,7 +146,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.3.0",
+  version: "0.3.1",
 });
 
 // ────────────────────────────────────────────────────────────

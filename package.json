@@ -1,6 +1,6 @@
 {
   "name": "@cosmosos/mcp-ephemeris",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "mcpName": "com.ludivin/ephemeris",
   "type": "module",
   "description": "MCP server exposing server-computed planetary positions from NASA JPL DE440 ephemerides (pure TypeScript, no native addon), validated against JPL Horizons to ~0.2 arcsec. Plug any LLM/agent into the real sky: 20 astrology tools, never hallucinated.",
