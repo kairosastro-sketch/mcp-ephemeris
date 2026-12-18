@@ -36,7 +36,7 @@ configuration.
 
 ## Tools exposed
 
-**20 tools**, all backed by the same server-side computed engine.
+**21 tools**, all backed by the same server-side computed engine.
 
 ### Positions & sky
 | Tool | Input | Output |
@@ -51,7 +51,8 @@ configuration.
 |---|---|---|
 | `get_natal_chart` | birth + `zodiac` (tropical/sidereal), `houseSystem` (7 systems) | full chart: houses and cusps, aspects, ASC/MC, moon phase, Hermetic Lots, Egyptian terms |
 | `get_transits` | birth + optional `datetime` | transit→natal aspects (planets, ASC, MC), sorted by orb |
-| `get_synastry` | two births | inter-chart aspects + harmony/tension summary |
+| `get_transit_dates` | birth + `start`, `end`, optional `bodies`, `natalPoints` | dated transits over a period: window within 1°, exact instants (retrograde passes included) or closest approach |
+| `get_synastry` | two births | positions and signs of both, inter-chart aspects, aspects to the other's ASC and MC, harmony/tension summary |
 | `get_composite_chart` | two births | midpoint composite chart |
 | `get_secondary_progressions` | birth + `targetDate` | progressed positions ("a day for a year") |
 | `get_solar_arc` | birth + `targetDate` | solar arc, directed points + contacts within 1° |
@@ -64,7 +65,7 @@ configuration.
 | `get_ingresses` | `body`, `start`, `end` | sign-change dates (retrograde-robust), 30 years max per call (3 for the Moon) |
 | `get_retrograde_windows` | `body`, `start`, `end` | retrograde/direct stations over the range, 30 years max per call |
 | `get_eclipse_details` | `datetime`, `kind` | magnitude, obscuration, Saros of a known eclipse *(swisseph)* |
-| `get_next_eclipse` | `from`, `kind`, optional `backward` | next/previous eclipse: maximum, type, contacts *(swisseph)* |
+| `get_next_eclipse` | `from`, `kind`, optional `backward` | next/previous eclipse: maximum, type, zodiac position, contacts *(swisseph)* |
 
 ### Astrocartography, numerology, authority
 | Tool | Input | Output |

@@ -52,12 +52,16 @@ import {
   findLongitudeReturn,
   findIngresses,
   findRetrogradeStations,
+  findTransitContacts,
   assertScanRange,
   INGRESS_STEP_DAYS,
   STATION_STEP_DAYS,
   MAX_INGRESS_YEARS,
   MAX_MOON_INGRESS_YEARS,
   MAX_STATION_YEARS,
+  MAX_CONTACT_YEARS,
+  MAX_MOON_CONTACT_DAYS,
+  type TransitContact,
   egyptianTermOf,
   solarArcAt,
 } from "./astro-tools.js";
@@ -173,6 +177,18 @@ function signOf(lon: number): string | null {
   return SIGNS_FR[signIdxOf(lon)] ?? null;
 }
 
+/** Position zodiacale lisible d'une longitude. */
+function zodiacPosition(lon: number) {
+  const l = n360(lon);
+  return { longitude: Number(l.toFixed(4)), signe: signOf(l), degreDansSigne: Number((l % 30).toFixed(4)) };
+}
+
+/** Position zodiacale d'une éclipse : le Soleil (solaire) ou la Lune (lunaire) au maximum. */
+function eclipsePosition(kind: "solar" | "lunar", jdMaximum: number) {
+  const lon = bodyLongitude(kind === "solar" ? "sun" : "moon", jdMaximum);
+  return lon === undefined ? null : zodiacPosition(lon);
+}
+
 /** Formate un Record<string, PlanetPosition> en tableau lisible. */
 function formatPlanets(positions: Record<string, any>) {
   return Object.values(positions).map((p) => ({
@@ -203,6 +219,8 @@ const BODY_ENUM = z.enum([
   "sun", "moon", "mercury", "venus", "mars",
   "jupiter", "saturn", "uranus", "neptune", "pluto",
 ]);
+const SLOW_BODIES = ["jupiter", "saturn", "uranus", "neptune", "pluto"] as const;
+const NATAL_POINT_ENUM = z.enum([...BODY_ENUM.options, "ascendant", "milieuDuCiel"]);
 const RETRO_BODY_ENUM = z.enum([
   "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto",
 ]);
@@ -211,7 +229,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.3.4",
+  version: "0.4.0",
 });
 
 // ────────────────────────────────────────────────────────────
@@ -419,11 +437,68 @@ server.tool(
   },
 );
 
+// Tool — MCP-TRANSIT-DATES-V1 : dates exactes des transits sur une période
+server.tool(
+  "get_transit_dates",
+  "Dates des transits au thème natal sur une période : pour chaque aspect majeur, la fenêtre à moins de 1°, " +
+    "les instants exacts (plusieurs si la planète rétrograde) ou, sans contact exact, le moment où elle est au plus près. " +
+    "À utiliser pour une année ou des mois à venir, au lieu d'appeler get_transits date par date.",
+  {
+    ...BIRTH_SHAPE,
+    start: z.string().describe("Début de la période, ISO UTC, ex. \"2027-01-01\"."),
+    end: z.string().describe(`Fin de la période, ISO UTC. Maximum ${MAX_CONTACT_YEARS} ans, ou ${MAX_MOON_CONTACT_DAYS} jours si la Lune est demandée.`),
+    bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
+      .describe("Planètes qui transitent (défaut : Jupiter, Saturne, Uranus, Neptune, Pluton)."),
+    natalPoints: z.array(NATAL_POINT_ENUM).min(1).max(NATAL_POINT_ENUM.options.length).optional()
+      .describe("Points natals visés (défaut : les dix planètes, l'Ascendant et le Milieu du Ciel). Heure de naissance inconnue : omettre ascendant et milieuDuCiel."),
+  },
+  async ({ date, time, timezone, latitude, longitude, start, end, bodies, natalPoints }) => {
+    const conv = birthToUtc({ date, time, timezone, longitude });
+    const j0 = dateToJd(parseUtc(start));
+    const j1 = dateToJd(parseUtc(end));
+    const transiting = [...new Set(bodies ?? SLOW_BODIES)];
+    assertScanRange(j0, j1, MAX_CONTACT_YEARS, "les dates de transits");
+    if (transiting.includes("moon") && j1 - j0 > MAX_MOON_CONTACT_DAYS) {
+      throw new Error(`Plage trop longue pour la Lune : ${MAX_MOON_CONTACT_DAYS} jours maximum. Réduis la période ou retire "moon" de bodies.`);
+    }
+    const chart = computeChartFromJD(conv.jdUT, latitude, longitude);
+    const points: Record<string, number> = {};
+    for (const p of natalPoints ?? NATAL_POINT_ENUM.options) {
+      const lon = p === "ascendant" ? chart.houses.asc : p === "milieuDuCiel" ? chart.houses.mc : chart.planets[p]?.longitude;
+      if (lon !== undefined && Number.isFinite(lon)) points[p] = lon;
+    }
+    const iso = (jd: number) => jdToDate(jd).toISOString();
+    const found: Array<{ body: string; c: TransitContact }> = [];
+    // Un corps à la fois : les autres demandes passent entre deux calculs.
+    for (const body of transiting) {
+      for (const c of findTransitContacts(body, points, j0, j1)) found.push({ body, c });
+    }
+    const when = (c: TransitContact) => c.exact[0] ?? c.closest?.jd ?? c.from ?? j0;
+    found.sort((x, y) => when(x.c) - when(y.c));
+    return jsonResult({
+      naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv),
+      periode: { start: iso(j0), end: iso(j1) },
+      moteur: engineLabel(conv.jdUT, j0, j1),
+      pointsNatals: Object.entries(points).map(([point, lon]) => ({ point, ...zodiacPosition(lon) })),
+      nbPassages: found.length,
+      passages: found.map(({ body, c }) => ({
+        planeteTransit: body, aspect: c.typeFr, symbole: c.symbol, planeteNatale: c.point,
+        du: c.from === null ? null : iso(c.from),
+        au: c.to === null ? null : iso(c.to),
+        exactUTC: c.exact.map(iso),
+        ...(c.closest ? { auPlusPres: { dateUTC: iso(c.closest.jd), orbe: Number(c.closest.orb.toFixed(2)) } } : {}),
+      })),
+      note: "du/au = fenêtre à moins de 1° de l'aspect exact ; null = elle déborde de la période demandée. " +
+        "exactUTC vide = pas de contact exact dans la période (voir auPlusPres).",
+    });
+  },
+);
+
 // Tool — synastrie (deux thèmes)
 server.tool(
   "get_synastry",
-  "Synastrie : aspects inter-thèmes entre deux personnes (planètes A × planètes B), triés par orbe, " +
-    "avec un résumé harmonie/tension. Réutilise la table d'aspects canonique du moteur.",
+  "Synastrie : positions et signes des deux personnes, aspects entre leurs planètes, et aspects des planètes " +
+    "de l'une à l'Ascendant et au Milieu du Ciel de l'autre, triés par orbe, avec un résumé harmonie/tension.",
   {
     personA: z.object(BIRTH_SHAPE).describe("Naissance de la personne A."),
     personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
@@ -435,17 +510,37 @@ server.tool(
       ...(convA.ajustement ? { personA: convA.ajustement } : {}),
       ...(convB.ajustement ? { personB: convB.ajustement } : {}),
     };
-    const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
-    const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
+    const chartA = computeChartFromJD(jdA, personA.latitude, personA.longitude);
+    const chartB = computeChartFromJD(jdB, personB.latitude, personB.longitude);
+    const a = chartA.planets, b = chartB.planets;
     const aspects = crossAspects(a, b);
+    // MCP-SYNASTRY-ANGLES-V1 : à part, car sans heure de naissance sûre ils ne valent rien.
+    const anglesOf = (c: typeof chartA): Record<string, { longitude: number }> => ({
+      ...(Number.isFinite(c.houses.asc) ? { ascendant: { longitude: c.houses.asc } } : {}),
+      ...(Number.isFinite(c.houses.mc) ? { milieuDuCiel: { longitude: c.houses.mc } } : {}),
+    });
+    const angA = anglesOf(chartA), angB = anglesOf(chartB);
+    const aspectsAngles = [...crossAspects(a, angB), ...crossAspects(angA, b), ...crossAspects(angA, angB)]
+      .sort((x, y) => x.orb - y.orb);
+    const row = (x: (typeof aspects)[number]) => ({
+      planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
+      planeteB: x.b, orbe: x.orb, exact: x.exact,
+    });
+    const person = (c: typeof chartA) => ({
+      corps: formatPlanets(c.planets).map(({ corps, signe, degreDansSigne, maison }) => ({ corps, signe, degreDansSigne, maison })),
+      ascendant: zodiacPosition(c.houses.asc),
+      milieuDuCiel: zodiacPosition(c.houses.mc),
+    });
     return jsonResult({
       moteur: engineLabel(jdA, jdB),
       ...(Object.keys(ajustementsHeure).length ? { ajustementsHeure } : {}),
+      personA: person(chartA),
+      personB: person(chartB),
       resume: toneSummary(aspects),
-      aspects: aspects.map((x) => ({
-        planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
-        planeteB: x.b, orbe: x.orb, exact: x.exact,
-      })),
+      aspects: aspects.map(row),
+      aspectsAngles: aspectsAngles.map(row),
+      note: "resume et aspects ne portent que sur les planètes. aspectsAngles dépend des heures de naissance ; " +
+        "une opposition à l'ascendant est une conjonction au Descendant, le point du couple.",
     });
   },
 );
@@ -687,7 +782,7 @@ server.tool(
 // Tool — détail d'une éclipse (magnitude, saros) à une date d'éclipse connue
 server.tool(
   "get_eclipse_details",
-  "Détail d'une éclipse (magnitude, obscuration, type, série de Saros) pour une date d'éclipse connue. " +
+  "Détail d'une éclipse (magnitude, obscuration, type, série de Saros, position dans le zodiaque) pour une date d'éclipse connue. " +
     "Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
     datetime: z.string().describe("Instant de l'éclipse en ISO UTC, ex. \"2026-08-12T17:46:00Z\"."),
@@ -704,7 +799,10 @@ server.tool(
       moteur: getEngineAt(jd),
       type: kind,
       details,
-      ...(details?.jdMaximum != null ? { maximumUTC: jdToDate(details.jdMaximum).toISOString() } : {}),
+      ...(details?.jdMaximum != null ? {
+        maximumUTC: jdToDate(details.jdMaximum).toISOString(),
+        position: eclipsePosition(kind, details.jdMaximum),
+      } : {}),
       note: details == null
         ? "Aucune éclipse dont le maximum tombe à moins de 24 h de cet instant (ou hors 1850-2150 sans l'addon swisseph)."
         : undefined,
@@ -716,7 +814,7 @@ server.tool(
 server.tool(
   "get_next_eclipse",
   "Trouve la prochaine (ou précédente) éclipse solaire ou lunaire à partir d'une date : instant du " +
-    "maximum, type, et fenêtres de contact. Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
+    "maximum, type, position dans le zodiaque et fenêtres de contact. Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
     from: z.string().describe("Chercher à partir de cet instant ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
     kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à chercher."),
@@ -736,6 +834,7 @@ server.tool(
       eclipse: ecl == null ? null : {
         ...ecl,
         maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
+        position: eclipsePosition(kind, ecl.jdMaximum),
       },
       note: ecl == null
         ? "Recherche indisponible : hors 1850-2150 sans l'addon swisseph."

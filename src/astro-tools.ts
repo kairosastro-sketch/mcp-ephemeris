@@ -308,6 +308,116 @@ export function findRetrogradeStations(
   return out;
 }
 
+// ── MCP-TRANSIT-DATES-V1 : passages exacts des transits ────
+/** Demi-largeur de la fenêtre d'un passage (degrés). */
+export const CONTACT_ORB = 1;
+/** Plage maximale par requête : années, et jours pour la Lune (~100 passages par mois). */
+export const MAX_CONTACT_YEARS = 3;
+export const MAX_MOON_CONTACT_DAYS = 62;
+const CONTACT_STEP_DAYS = 1;
+const MAJOR_ANGLES = new Set([0, 60, 90, 120, 180]);
+
+export interface TransitContact {
+  /** Clé du point natal visé. */
+  point: string;
+  typeFr: string;
+  symbol: string;
+  /** Entrée et sortie de la fenêtre de 1° ; null = hors de la plage demandée. */
+  from: number | null;
+  to: number | null;
+  /** Instants exacts (plusieurs si le corps rétrograde sur le point). */
+  exact: number[];
+  /** Sans contact exact : station au plus près du point. */
+  closest: { jd: number; orb: number } | null;
+}
+
+/**
+ * Passages d'un corps à moins de 1° d'un aspect majeur à chaque point natal.
+ * La plage est découpée en tronçons MONOTONES (bornes : pas d'un jour et
+ * stations) : sur chacun, un degré donné est franchi une fois au plus, donc
+ * aucun aller-retour près d'une station n'est manqué.
+ */
+export function findTransitContacts(
+  key: string,
+  points: Record<string, number>,
+  jdStart: number,
+  jdEnd: number,
+): TransitContact[] {
+  const lon = (jd: number) => bodyLongitude(key, jd) ?? NaN;
+
+  const ts: number[] = [];
+  for (let t = jdStart; t < jdEnd; t += CONTACT_STEP_DAYS) ts.push(t);
+  ts.push(jdEnd);
+
+  // Stations insérées comme bornes de tronçon.
+  const stations = new Set<number>();
+  if (key !== "sun" && key !== "moon") {
+    const knots: number[] = [];
+    let rPrev = isRetrograde(key, ts[0]!);
+    for (let i = 0; i < ts.length; i++) {
+      const r = isRetrograde(key, ts[i]!);
+      if (r !== rPrev) {
+        const s = bisectFlip((jd) => isRetrograde(key, jd), ts[i - 1]!, ts[i]!);
+        knots.push(s);
+        stations.add(s);
+      }
+      knots.push(ts[i]!);
+      rPrev = r;
+    }
+    ts.splice(0, ts.length, ...knots);
+  }
+
+  // Longitudes déroulées (sans saut à 360°).
+  const us: number[] = [lon(ts[0]!)];
+  for (let i = 1; i < ts.length; i++) us.push(us[i - 1]! + wrap180(lon(ts[i]!) - us[i - 1]!));
+  if (us.some((u) => !Number.isFinite(u))) throw new Error(`Longitude indisponible pour ${key}.`);
+
+  /** Instants où la longitude déroulée franchit `target` (modulo 360). */
+  const crossings = (target: number): number[] => {
+    const out: number[] = [];
+    for (let i = 1; i < ts.length; i++) {
+      const u0 = us[i - 1]!, u1 = us[i]!;
+      const lo = Math.min(u0, u1), hi = Math.max(u0, u1);
+      const c = target + 360 * Math.ceil((lo - target) / 360);
+      // Tronçon semi-ouvert [u0, u1[ : un franchissement sur une borne compte une fois.
+      if (c > hi || c === u1) continue;
+      const up = u1 > u0;
+      out.push(bisectFlip((jd) => (u0 + wrap180(lon(jd) - u0) > c) === up, ts[i - 1]!, ts[i]!));
+    }
+    return out;
+  };
+
+  const out: TransitContact[] = [];
+  for (const [point, natal] of Object.entries(points)) {
+    for (const a of ASPECT_TYPES) {
+      if (!MAJOR_ANGLES.has(a.angle)) continue;
+      const targets = a.angle === 0 || a.angle === 180 ? [natal + a.angle] : [natal + a.angle, natal - a.angle];
+      for (const target of targets) {
+        const orbAt = (i: number) => Math.abs(wrap180(us[i]! - target));
+        const edges = [...crossings(target - CONTACT_ORB), ...crossings(target + CONTACT_ORB)].sort((x, y) => x - y);
+        const inside = orbAt(0) < CONTACT_ORB;
+        if (!edges.length && !inside) continue;
+        const exacts = crossings(target);
+        const bounds: (number | null)[] = inside ? [null, ...edges] : edges;
+        for (let i = 0; i < bounds.length; i += 2) {
+          const from = bounds[i]!, to = bounds[i + 1] ?? null;
+          const within = (jd: number) => jd >= (from ?? jdStart) && jd <= (to ?? jdEnd);
+          const exact = exacts.filter(within);
+          let closest: TransitContact["closest"] = null;
+          if (!exact.length) {
+            ts.forEach((t, k) => {
+              if (stations.has(t) && within(t) && (!closest || orbAt(k) < closest.orb)) closest = { jd: t, orb: orbAt(k) };
+            });
+          }
+          out.push({ point, typeFr: a.nameFr, symbol: a.symbol, from, to, exact, closest });
+        }
+      }
+    }
+  }
+  const when = (c: TransitContact) => c.exact[0] ?? c.closest?.jd ?? c.from ?? jdStart;
+  return out.sort((x, y) => when(x) - when(y));
+}
+
 // ── MCP-WHEEL-PARITY-V1 : termes égyptiens ─────────────────
 // Même table que la roue 3D (apps/web/src/lib/astro/sky3d-chrome.ts) :
 // Ptolémée / Vettius Valens, pour chaque signe (Bélier → Poissons) les 5
