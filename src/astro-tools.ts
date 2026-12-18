@@ -129,6 +129,24 @@ export function toneSummary(aspects: CrossAspect[]) {
   return { total: aspects.length, harmoniques, tensions, neutres };
 }
 
+/**
+ * Angles du composite : mi-points des deux Milieux du Ciel et des deux
+ * Ascendants. Un mi-point d'Ascendants peut tomber du mauvais côté : on le
+ * retourne pour que l'Ascendant reste à l'est du Milieu du Ciel.
+ */
+export function compositeAngles(a: { asc: number; mc: number }, b: { asc: number; mc: number }) {
+  const mc = circularMidpoint(a.mc, b.mc);
+  const asc = circularMidpoint(a.asc, b.asc);
+  return { mc, asc: n360(asc - mc) < 180 ? asc : n360(asc + 180) };
+}
+
+/** Aspects entre les points d'un même thème, chaque paire une fois. */
+export function innerAspects(points: Record<string, { longitude: number }>): CrossAspect[] {
+  const keys = Object.keys(points);
+  return keys.flatMap((k, i) => crossAspects({ [k]: points[k]! }, Object.fromEntries(keys.slice(i + 1).map((o) => [o, points[o]!]))))
+    .sort((x, y) => x.orb - y.orb);
+}
+
 // ── Thème composite (mi-points) ────────────────────────────
 export interface CompositeBody {
   corps: string;
@@ -329,6 +347,8 @@ export interface TransitContact {
   exact: number[];
   /** Sans contact exact : station au plus près du point. */
   closest: { jd: number; orb: number } | null;
+  /** Sans contact exact : le passage au plus près tombe hors de la plage, de ce côté. */
+  outside: "avant" | "apres" | null;
 }
 
 /**
@@ -409,7 +429,19 @@ export function findTransitContacts(
               if (stations.has(t) && within(t) && (!closest || orbAt(k) < closest.orb)) closest = { jd: t, orb: orbAt(k) };
             });
           }
-          out.push({ point, typeFr: a.nameFr, symbol: a.symbol, from, to, exact, closest });
+          // Fenêtre coupée par la plage : si l'orbe est plus serré au bord que
+          // partout ailleurs, le vrai passage au plus près est au-delà.
+          let outside: TransitContact["outside"] = null;
+          if (!exact.length) {
+            const near = closest as TransitContact["closest"];
+            const before = from === null ? orbAt(0) : Infinity;
+            const after = to === null ? orbAt(ts.length - 1) : Infinity;
+            if (Math.min(before, after) < (near?.orb ?? Infinity)) {
+              outside = before <= after ? "avant" : "apres";
+              closest = null;
+            }
+          }
+          out.push({ point, typeFr: a.nameFr, symbol: a.symbol, from, to, exact, closest, outside });
         }
       }
     }

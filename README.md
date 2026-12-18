@@ -52,10 +52,10 @@ configuration.
 | Tool | Input | Output |
 |---|---|---|
 | `get_natal_chart` | birth + `zodiac` (tropical/sidereal), `houseSystem` (7 systems) | full chart: houses and cusps, aspects, ASC/MC, moon phase, Hermetic Lots, Egyptian terms |
-| `get_transits` | birth + optional `datetime` | transit→natal aspects (planets, ASC, MC), sorted by orb |
+| `get_transits` | birth + optional `datetime`, `maxOrb` | transit→natal aspects (planets, ASC, MC), sorted by orb |
 | `get_transit_dates` | birth + `start`, `end`, optional `bodies`, `natalPoints` | dated transits over a period: window within 1°, exact instants (retrograde passes included) or closest approach |
 | `get_synastry` | two births | positions and signs of both, inter-chart aspects, aspects to the other's ASC and MC, harmony/tension summary |
-| `get_composite_chart` | two births | midpoint composite chart |
+| `get_composite_chart` | two births | midpoint composite chart: positions, Ascendant, Midheaven, aspects |
 | `get_secondary_progressions` | birth + `targetDate` | progressed positions ("a day for a year") |
 | `get_solar_arc` | birth + `targetDate` | solar arc, directed points + contacts within 1° |
 | `get_solar_return` | birth + `year` (+ optional place) | instant + chart of the solar return |
@@ -73,7 +73,7 @@ configuration.
 | Tool | Input | Output |
 |---|---|---|
 | `get_astrocartography` | `datetime` (ISO UTC), optional `bodies` | planetary MC/IC lines + parans (crossings); rising and setting lines as points for the `bodies` asked |
-| `get_life_path` | `date` (YYYY-MM-DD) | life-path number (numerology) |
+| `get_life_path` | `date` (YYYY-MM-DD) | life-path number (numerology), intermediate total, master number |
 | `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
 | `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds, with a `statut` field (complete, partial or failed) — network required |
 

@@ -47,7 +47,9 @@ import {
   JULIAN_YEAR,
   bodyLongitude,
   crossAspects,
+  innerAspects,
   toneSummary,
+  compositeAngles,
   compositePositions,
   findLongitudeReturn,
   findIngresses,
@@ -215,9 +217,15 @@ function anglePosition(lon: number | undefined) {
   return lon !== undefined && Number.isFinite(lon) ? zodiacPosition(lon) : null;
 }
 
-/** Emballe n'importe quelle valeur en réponse MCP texte (JSON indenté). */
+/** Fraction éclairée (0-1) → pourcentage, au même format dans tous les outils. */
+const percent = (fraction: number) => Number((fraction * 100).toFixed(1));
+
+const MAX_ORB = z.number().min(0.1).max(12).optional()
+  .describe("Keep only the aspects within this orb in degrees, e.g. 3 for a shorter result (default: all).");
+
+/** Emballe n'importe quelle valeur en réponse MCP texte (JSON compact : l'indentation coûtait un tiers de la réponse). */
 function jsonResult(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 // Schéma commun « naissance » (réutilisé par natal, transits, synastrie…).
@@ -236,6 +244,7 @@ const BIRTH_SHAPE = {
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const INSTRUCTIONS = "Astrology and ephemeris calculations from NASA JPL DE440 data. All tools are read-only. " +
   "Field names, sign names and notes in the results are in French (signe = sign, maison = house, orbe = orb, moteur = engine). " +
+  "Planet names and eclipse kinds are English keys, as in the inputs. " +
   "All result times are in UTC.";
 
 const BODY_ENUM = z.enum([
@@ -252,7 +261,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.4.2",
+  version: "0.4.3",
 }, { instructions: INSTRUCTIONS });
 
 // ────────────────────────────────────────────────────────────
@@ -304,7 +313,7 @@ server.registerTool(
       moteur: getEngineAt(jd),
       phase: mp.phase,
       emoji: mp.emoji,
-      illumination: Number((mp.illumination * 100).toFixed(1)) + " %",
+      illuminationPourcent: percent(mp.illumination),
       description: mp.description,
       // MCP-MOON-DISTANCE-V1 : null hors 1850-2150, jamais de valeur approchée.
       distanceTerreLune: dist && {
@@ -341,7 +350,7 @@ server.registerTool(
       milieuDuCiel: anglePosition(chart.houses.mc),
       cuspides: (chart.houses.cusps ?? []).map((c: number, i: number) => ({ maison: i + 1, ...zodiacPosition(c) })),
       retrogrades: chart.retrogrades,
-      phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
+      phaseLunaire: { phase: chart.moonPhase.phase, illuminationPourcent: percent(chart.moonPhase.illumination) },
       corps: formatPlanets(chart.planets),
       aspects: chartAspects(chart.aspects),
     });
@@ -379,7 +388,7 @@ server.registerTool(
   "get_natal_chart",
   {
     title: "Birth chart",
-    description: "Full birth chart from a local date and time, time zone and coordinates: planets in signs and houses, 12 house cusps, Ascendant and Midheaven, aspects, Moon phase, Hermetic Lots and Egyptian terms.",
+    description: "Full birth chart from a local date and time, time zone and coordinates: planets in signs and houses, 12 house cusps, Ascendant and Midheaven, aspects between planets and to the angles, Moon phase, Hermetic Lots and Egyptian terms.",
     inputSchema: {
       ...BIRTH_SHAPE,
       zodiac: z.enum(["tropical", "sidereal"]).optional()
@@ -427,10 +436,14 @@ server.registerTool(
       systemeMaisonsDemande: chart.houseSystem,
       zodiaque: chart.zodiac,
       ayanamsa: chart.ayanamsa,
-      phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
+      phaseLunaire: { phase: chart.moonPhase.phase, illuminationPourcent: percent(chart.moonPhase.illumination) },
       retrogrades: chart.retrogrades,
       corps: formatPlanets(chart.planets).map((p) => ({ ...p, terme: egyptianTermOf(p.longitude).maitre })),
       aspects: chartAspects(chart.aspects),
+      aspectsAngles: crossAspects(chart.planets, {
+        ...(Number.isFinite(chart.houses.asc) ? { ascendant: { longitude: chart.houses.asc } } : {}),
+        ...(Number.isFinite(chart.houses.mc) ? { milieuDuCiel: { longitude: chart.houses.mc } } : {}),
+      }).map((a) => ({ planete: a.a, aspect: a.typeFr, symbole: a.symbol, angle: a.b, orbe: a.orb, moinsDe1Degre: a.exact })),
       lotsHermetiques: chart.lots,
       noteTermes: "terme = planète maîtresse du terme égyptien (bornes de Ptolémée / Vettius Valens).",
     });
@@ -447,10 +460,11 @@ server.registerTool(
       ...BIRTH_SHAPE,
       datetime: z.string().optional()
         .describe("Instant of the transits, ISO 8601 with a time zone. Omit it for the current moment."),
+      maxOrb: MAX_ORB,
     },
     annotations: READ_ONLY,
   },
-  async ({ date, time, timezone, latitude, longitude, datetime }) => {
+  async ({ date, time, timezone, latitude, longitude, datetime, maxOrb }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
     const natalJd = conv.jdUT;
     const natalChart = computeChartFromJD(natalJd, latitude, longitude);
@@ -464,6 +478,7 @@ server.registerTool(
     if (Number.isFinite(natalChart.houses.asc)) angles.ascendant = { longitude: natalChart.houses.asc };
     if (Number.isFinite(natalChart.houses.mc)) angles.milieuDuCiel = { longitude: natalChart.houses.mc };
     const aspects = [...crossAspects(transit, natal), ...crossAspects(transit, angles)]
+      .filter((a) => a.orb <= (maxOrb ?? Infinity))
       .sort((x, y) => x.orb - y.orb);
     return jsonResult({
       naissance: birthEcho({ date, time, timezone, latitude, longitude }, conv, false),
@@ -530,9 +545,11 @@ server.registerTool(
         au: c.to === null ? null : iso(c.to),
         exactUTC: c.exact.map(iso),
         ...(c.closest ? { auPlusPres: { dateUTC: iso(c.closest.jd), orbe: Number(c.closest.orb.toFixed(2)) } } : {}),
+        ...(c.outside ? { contactHorsPeriode: c.outside } : {}),
       })),
       note: "du/au = fenêtre à moins de 1° de l'aspect exact ; null = elle déborde de la période demandée. " +
-        "exactUTC vide = pas de contact exact dans la période (voir auPlusPres).",
+        "exactUTC vide = pas de contact exact dans la période : voir auPlusPres, ou contactHorsPeriode (avant, apres) " +
+        "quand le passage au plus près tombe hors de la période ; élargis-la pour avoir sa date.",
     });
   },
 );
@@ -546,10 +563,11 @@ server.registerTool(
     inputSchema: {
       personA: z.object(BIRTH_SHAPE).describe("Birth data of person A."),
       personB: z.object(BIRTH_SHAPE).describe("Birth data of person B."),
+      maxOrb: MAX_ORB,
     },
     annotations: READ_ONLY,
   },
-  async ({ personA, personB }) => {
+  async ({ personA, personB, maxOrb }) => {
     const convA = birthToUtc(personA), convB = birthToUtc(personB);
     const jdA = convA.jdUT, jdB = convB.jdUT;
     const ajustementsHeure = {
@@ -568,6 +586,7 @@ server.registerTool(
     const angA = anglesOf(chartA), angB = anglesOf(chartB);
     const aspectsAngles = [...crossAspects(a, angB), ...crossAspects(angA, b), ...crossAspects(angA, angB)]
       .sort((x, y) => x.orb - y.orb);
+    const within = (x: { orb: number }) => x.orb <= (maxOrb ?? Infinity);
     const row = (x: (typeof aspects)[number]) => ({
       planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
       planeteB: x.b, orbe: x.orb, moinsDe1Degre: x.exact,
@@ -583,9 +602,10 @@ server.registerTool(
       personA: person(chartA),
       personB: person(chartB),
       resume: toneSummary(aspects),
-      aspects: aspects.map(row),
-      aspectsAngles: aspectsAngles.map(row),
-      note: "resume et aspects ne portent que sur les planètes. aspectsAngles dépend des heures de naissance ; " +
+      aspects: aspects.filter(within).map(row),
+      aspectsAngles: aspectsAngles.filter(within).map(row),
+      note: "planeteA est toujours un point de personA et planeteB un point de personB, angles compris. " +
+        "resume et aspects ne portent que sur les planètes ; resume compte tous les aspects, même avec maxOrb. aspectsAngles dépend des heures de naissance ; " +
         "une opposition à l'ascendant est une conjonction au Descendant, le point du couple.",
     });
   },
@@ -596,7 +616,7 @@ server.registerTool(
   "get_composite_chart",
   {
     title: "Composite chart",
-    description: "Midpoint composite chart of two people: for each planet, the midpoint between the two birth charts. Returns positions and signs, without aspects.",
+    description: "Midpoint composite chart of two people: the midpoint between the two birth charts for each planet, the Ascendant and the Midheaven, with the aspects between them. No houses.",
     inputSchema: {
       personA: z.object(BIRTH_SHAPE).describe("Birth data of person A."),
       personB: z.object(BIRTH_SHAPE).describe("Birth data of person B."),
@@ -610,14 +630,24 @@ server.registerTool(
       ...(convA.ajustement ? { personA: convA.ajustement } : {}),
       ...(convB.ajustement ? { personB: convB.ajustement } : {}),
     };
-    const a = computeChartFromJD(jdA, personA.latitude, personA.longitude).planets;
-    const b = computeChartFromJD(jdB, personB.latitude, personB.longitude).planets;
+    const chartA = computeChartFromJD(jdA, personA.latitude, personA.longitude);
+    const chartB = computeChartFromJD(jdB, personB.latitude, personB.longitude);
+    const bodies = compositePositions(chartA.planets, chartB.planets);
+    const { asc, mc } = compositeAngles(chartA.houses, chartB.houses);
+    const points = Object.fromEntries(bodies.map((c) => [c.corps, { longitude: c.longitude }]));
+    const angles = { ascendant: { longitude: asc }, milieuDuCiel: { longitude: mc } };
+    const row = (x: ReturnType<typeof crossAspects>[number]) => ({
+      pointA: x.a, aspect: x.typeFr, symbole: x.symbol, pointB: x.b, orbe: x.orb, moinsDe1Degre: x.exact,
+    });
     return jsonResult({
       moteur: engineLabel(jdA, jdB),
       ...(Object.keys(ajustementsHeure).length ? { ajustementsHeure } : {}),
-      corpsComposite: compositePositions(a, b).map((c) => ({
-        corps: c.corps, longitude: c.longitude, signe: SIGNS_FR[c.signIdx] ?? null,
-      })),
+      ascendant: zodiacPosition(asc),
+      milieuDuCiel: zodiacPosition(mc),
+      corpsComposite: bodies.map((c) => ({ corps: c.corps, ...zodiacPosition(c.longitude) })),
+      aspects: innerAspects(points).map(row),
+      aspectsAngles: crossAspects(points, angles).map(row),
+      note: "Composite par mi-points, angles compris ; ascendant, milieuDuCiel et aspectsAngles dépendent des heures de naissance.",
     });
   },
 );
@@ -851,7 +881,7 @@ server.registerTool(
   "get_eclipse_details",
   {
     title: "Eclipse details",
-    description: "Details of an eclipse whose date is known: magnitude, obscuration, type, Saros series and zodiac position. To find the date of an eclipse, use get_next_eclipse.",
+    description: "Details of an eclipse whose date is known: magnitude, obscuration, type, Saros series and zodiac position. Does not say where it is visible. To find the date of an eclipse, use get_next_eclipse.",
     inputSchema: {
       datetime: z.string().describe("Instant within 24 hours of the eclipse maximum, ISO 8601, e.g. \"2026-08-12T17:46:00Z\"."),
       kind: z.enum(["solar", "lunar"]).describe("Kind of eclipse."),
@@ -905,8 +935,13 @@ server.registerTool(
       type: kind,
       moteur: getEngineAt(jd) === "de440" && ecl ? getEngineAt(ecl.jdMaximum) : getEngineAt(jd),
       eclipse: ecl == null ? null : {
-        ...ecl,
+        kind: ecl.kind,
+        jdMaximum: ecl.jdMaximum,
         maximumUTC: jdToDate(ecl.jdMaximum).toISOString(),
+        // Contacts en dates ISO (début et fin, null si la phase n'a pas lieu).
+        contactsUTC: Object.fromEntries(Object.entries(ecl)
+          .filter(([k]) => /(begin|end)$/i.test(k))
+          .map(([k, v]) => [k, typeof v === "number" ? jdToDate(v).toISOString() : null])),
         position: eclipsePosition(kind, ecl.jdMaximum),
       },
       note: ecl == null
@@ -936,7 +971,7 @@ server.registerTool(
   async ({ datetime, bodies }) => {
     const detailed = new Set<string>(bodies ?? []);
     const curve = (pts: Array<{ lat: number; lng: number }>) =>
-      pts.map((g) => ({ latitude: Number(g.lat.toFixed(2)), longitude: Number(g.lng.toFixed(2)) }));
+      pts.map((g) => [Number(g.lat.toFixed(2)), Number(g.lng.toFixed(2))]);
     const jd = dateToJd(parseUtc(datetime));
     const acg = computeAstrocartography(jd);
     return jsonResult({
@@ -947,10 +982,9 @@ server.registerTool(
         corps: l.key,
         meridienMC: Number(l.mcLng?.toFixed(4)),
         meridienIC: Number(l.icLng?.toFixed(4)),
-        pointsLever: l.asc.length,
-        pointsCoucher: l.dsc.length,
         ...(detailed.has(l.key) ? { courbeLever: curve(l.asc), courbeCoucher: curve(l.dsc) } : {}),
       })),
+      ...(detailed.size ? { noteCourbes: "courbeLever (Ascendant) et courbeCoucher (Descendant) : points [latitude, longitude] du nord au sud." } : {}),
       parans: acg.parans.map((p) => ({
         corpsA: p.aKey, angleA: p.aAngle,
         corpsB: p.bKey, angleB: p.bAngle,
@@ -966,7 +1000,7 @@ server.registerTool(
   "get_life_path",
   {
     title: "Life path number",
-    description: "Life path number (Pythagorean numerology) from a date of birth.",
+    description: "Life path number (Pythagorean numerology) from a date of birth, with the intermediate total and whether it is a master number.",
     inputSchema: {
       date: z.string().describe("Date of birth, YYYY-MM-DD."),
     },
@@ -974,7 +1008,15 @@ server.registerTool(
   },
   async ({ date }) => {
     if (!isCalendarDate(date)) throw new Error(`date invalide : "${date}" (attendu YYYY-MM-DD, jour existant)`);
-    return jsonResult({ date, cheminDeVie: computeLifePath(date) });
+    const [annee, mois, jour] = date.split("-").map((n) => 1 + ((Number(n) - 1) % 9)) as [number, number, number];
+    const cheminDeVie = computeLifePath(date);
+    return jsonResult({
+      date,
+      cheminDeVie,
+      detail: { jour, mois, annee, total: jour + mois + annee },
+      nombreMaitre: [11, 22, 33].includes(cheminDeVie),
+      note: "Jour, mois et année réduits chacun à un chiffre, puis additionnés ; un total de 11 ou 22 n'est pas réduit.",
+    });
   },
 );
 
