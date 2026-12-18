@@ -45,7 +45,7 @@ configuration.
 |---|---|---|
 | `get_planet_positions` | `datetime` (ISO UTC) | ecliptic positions of all bodies (sign, degree, retro) |
 | `get_moon_phase` | `datetime` (ISO UTC) | moon phase, illumination %, description, Earth-Moon distance (km), next perigee and apogee |
-| `get_current_sky` | `latitude`, `longitude` | the sky right now (current transits) for a place |
+| `get_current_sky` | `latitude`, `longitude` | the sky right now for a place: positions, angles, house cusps, aspects |
 | `get_aspects` | `datetime` (ISO UTC) | grid of major + minor aspects between bodies |
 
 ### Natal chart & relationships
@@ -72,10 +72,10 @@ configuration.
 ### Astrocartography, numerology, authority
 | Tool | Input | Output |
 |---|---|---|
-| `get_astrocartography` | `datetime` (ISO UTC) | planetary MC/IC lines + parans (crossings) |
+| `get_astrocartography` | `datetime` (ISO UTC), optional `bodies` | planetary MC/IC lines + parans (crossings); rising and setting lines as points for the `bodies` asked |
 | `get_life_path` | `date` (YYYY-MM-DD) | life-path number (numerology) |
 | `get_engine_diagnostic` | — | active engine, native addon load status, real precision |
-| `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds — network required |
+| `validate_against_horizons` | `datetime`, optional `bodies` | delta of our positions vs JPL Horizons (NASA) in arcseconds, with a `statut` field (complete, partial or failed) — network required |
 
 *(swisseph)* = computed by `de440` for 1850-2150; outside that range, requires the Swiss Ephemeris addon, installed separately (returns `null` without it).
 

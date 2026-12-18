@@ -65,6 +65,7 @@ import {
   egyptianTermOf,
   solarArcAt,
 } from "./astro-tools.js";
+import { horizonsLongitude } from "./horizons.js";
 
 // Défauts pour l'usage autonome (npx) : pas de Redis (aucune infra requise),
 // et fallback AstraCore autorisé si l'addon natif swisseph n'a pas pu être
@@ -201,6 +202,19 @@ function formatPlanets(positions: Record<string, any>) {
   }));
 }
 
+/**
+ * MCP-EXACT-WORD-V1 : « exact » est réservé au contact réellement atteint
+ * (exactUTC de get_transit_dates). À un instant donné, on dit « moins de 1° ».
+ */
+function chartAspects<T extends { exact: boolean }>(aspects: T[]) {
+  return aspects.map(({ exact, ...a }) => ({ ...a, moinsDe1Degre: exact }));
+}
+
+/** Ascendant ou Milieu du Ciel d'un thème. */
+function anglePosition(lon: number | undefined) {
+  return lon !== undefined && Number.isFinite(lon) ? zodiacPosition(lon) : null;
+}
+
 /** Emballe n'importe quelle valeur en réponse MCP texte (JSON indenté). */
 function jsonResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
@@ -238,7 +252,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.4.1",
+  version: "0.4.2",
 }, { instructions: INSTRUCTIONS });
 
 // ────────────────────────────────────────────────────────────
@@ -310,7 +324,7 @@ server.registerTool(
   "get_current_sky",
   {
     title: "Current sky",
-    description: "The sky right now for a place: planet positions with houses, aspects, retrograde planets and Moon phase.",
+    description: "The sky right now for a place: planet positions with houses, Ascendant, Midheaven, 12 house cusps, aspects, retrograde planets and Moon phase.",
     inputSchema: {
       latitude: z.number().min(-90).max(90).describe("Latitude in decimal degrees (north is positive)."),
       longitude: z.number().min(-180).max(180).describe("Longitude in decimal degrees (east is positive)."),
@@ -323,10 +337,13 @@ server.registerTool(
       instant: new Date().toISOString(),
       jd: chart.JD,
       moteur: engineLabel(chart.JD),
+      ascendant: anglePosition(chart.houses.asc),
+      milieuDuCiel: anglePosition(chart.houses.mc),
+      cuspides: (chart.houses.cusps ?? []).map((c: number, i: number) => ({ maison: i + 1, ...zodiacPosition(c) })),
       retrogrades: chart.retrogrades,
       phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
       corps: formatPlanets(chart.planets),
-      aspects: chart.aspects,
+      aspects: chartAspects(chart.aspects),
     });
   },
 );
@@ -348,7 +365,7 @@ server.registerTool(
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
       moteur: getEngineAt(jd),
-      aspects: calculateAspects(allPositions(jd)),
+      aspects: chartAspects(calculateAspects(allPositions(jd))),
     });
   },
 );
@@ -413,7 +430,7 @@ server.registerTool(
       phaseLunaire: { phase: chart.moonPhase.phase, illumination: chart.moonPhase.illumination },
       retrogrades: chart.retrogrades,
       corps: formatPlanets(chart.planets).map((p) => ({ ...p, terme: egyptianTermOf(p.longitude).maitre })),
-      aspects: chart.aspects,
+      aspects: chartAspects(chart.aspects),
       lotsHermetiques: chart.lots,
       noteTermes: "terme = planète maîtresse du terme égyptien (bornes de Ptolémée / Vettius Valens).",
     });
@@ -455,7 +472,7 @@ server.registerTool(
       nbAspects: aspects.length,
       aspects: aspects.map((a) => ({
         planeteTransit: a.a, aspect: a.typeFr, symbole: a.symbol,
-        planeteNatale: a.b, orbe: a.orb, exact: a.exact,
+        planeteNatale: a.b, orbe: a.orb, moinsDe1Degre: a.exact,
       })),
     });
   },
@@ -553,7 +570,7 @@ server.registerTool(
       .sort((x, y) => x.orb - y.orb);
     const row = (x: (typeof aspects)[number]) => ({
       planeteA: x.a, aspect: x.typeFr, symbole: x.symbol, tonalite: x.tone,
-      planeteB: x.b, orbe: x.orb, exact: x.exact,
+      planeteB: x.b, orbe: x.orb, moinsDe1Degre: x.exact,
     });
     const person = (c: typeof chartA) => ({
       corps: formatPlanets(c.planets).map(({ corps, signe, degreDansSigne, maison }) => ({ corps, signe, degreDansSigne, maison })),
@@ -722,7 +739,7 @@ server.registerTool(
       ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
       milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
       corps: formatPlanets(chart.planets),
-      aspects: chart.aspects,
+      aspects: chartAspects(chart.aspects),
     });
   },
 );
@@ -755,6 +772,7 @@ server.registerTool(
       jd: returnJd,
       moteur: engineLabel(natalJd, returnJd),
       ascendant: { longitude: Number(chart.houses.asc?.toFixed(4)), signe: signOf(chart.houses.asc ?? 0) },
+      milieuDuCiel: { longitude: Number(chart.houses.mc?.toFixed(4)), signe: signOf(chart.houses.mc ?? 0) },
       corps: formatPlanets(chart.planets),
     });
   },
@@ -907,13 +925,18 @@ server.registerTool(
   "get_astrocartography",
   {
     title: "Astrocartography",
-    description: "Astrocartography at an instant: Midheaven and Imum Coeli meridians of each planet, size of its rising and setting curves, and parans (line crossings).",
+    description: "Astrocartography at an instant: Midheaven and Imum Coeli meridians of each planet, and parans (line crossings). Pass bodies to also get the coordinates of their rising (Ascendant) and setting (Descendant) lines.",
     inputSchema: {
       datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+      bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
+        .describe("Planets whose rising and setting lines are returned as points (default: none, to keep the result short)."),
     },
     annotations: READ_ONLY,
   },
-  async ({ datetime }) => {
+  async ({ datetime, bodies }) => {
+    const detailed = new Set<string>(bodies ?? []);
+    const curve = (pts: Array<{ lat: number; lng: number }>) =>
+      pts.map((g) => ({ latitude: Number(g.lat.toFixed(2)), longitude: Number(g.lng.toFixed(2)) }));
     const jd = dateToJd(parseUtc(datetime));
     const acg = computeAstrocartography(jd);
     return jsonResult({
@@ -926,6 +949,7 @@ server.registerTool(
         meridienIC: Number(l.icLng?.toFixed(4)),
         pointsLever: l.asc.length,
         pointsCoucher: l.dsc.length,
+        ...(detailed.has(l.key) ? { courbeLever: curve(l.asc), courbeCoucher: curve(l.dsc) } : {}),
       })),
       parans: acg.parans.map((p) => ({
         corpsA: p.aKey, angleA: p.aAngle,
@@ -972,38 +996,10 @@ server.registerTool(
 //
 // C'est l'angle « autorité prouvée » : on ne se contente pas de calculer, on
 // PROUVE que nos positions matchent la référence mondiale (JPL Horizons).
-const HORIZONS_API = "https://ssd.jpl.nasa.gov/api/horizons.api";
-/** MCP-BOUNDS-V1 : un Horizons muet ne doit pas bloquer l'outil. */
-const HORIZONS_TIMEOUT_MS = 10_000;
 const HORIZONS_CMD: Record<string, string> = {
   sun: "10", moon: "301", mercury: "199", venus: "299", mars: "4",
   jupiter: "5", saturn: "6", uranus: "7", neptune: "8", pluto: "9",
 };
-
-/** Longitude écliptique (deg) d'un corps à un JD UT, depuis JPL Horizons. */
-async function horizonsLongitude(command: string, jd: number): Promise<number> {
-  const params = new URLSearchParams({
-    format: "text", COMMAND: `'${command}'`, OBJ_DATA: "'NO'",
-    MAKE_EPHEM: "'YES'", EPHEM_TYPE: "'OBSERVER'", CENTER: "'500@399'",
-    TLIST: `'${jd}'`, TLIST_TYPE: "'JD'", QUANTITIES: "'31'",
-    CSV_FORMAT: "'YES'", ANG_FORMAT: "'DEG'",
-  });
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 400 * attempt));
-    const res = await fetch(`${HORIZONS_API}?${params}`, { signal: AbortSignal.timeout(HORIZONS_TIMEOUT_MS) });
-    if (res.status === 503 || res.status === 429) { lastErr = new Error(`HTTP ${res.status}`); continue; }
-    if (!res.ok) throw new Error(`Horizons HTTP ${res.status} (COMMAND=${command})`);
-    const text = await res.text();
-    const block = text.split("$$SOE")[1]?.split("$$EOE")[0];
-    if (!block) throw new Error(`Bloc SOE/EOE absent (COMMAND=${command})`);
-    const cols = block.trim().split("\n")[0]!.split(",").map((s) => s.trim());
-    const lon = Number(cols[3]);
-    if (!Number.isFinite(lon)) throw new Error(`Longitude illisible (COMMAND=${command})`);
-    return lon;
-  }
-  throw new Error(`Horizons indisponible après 3 tentatives (COMMAND=${command}) : ${String(lastErr)}`);
-}
 
 /** Écart angulaire signé en secondes d'arc, ramené dans [-180°, 180°]. */
 function arcsecDelta(a: number, b: number): number {
@@ -1016,7 +1012,7 @@ server.registerTool(
   "validate_against_horizons",
   {
     title: "Check against NASA JPL Horizons",
-    description: "Compares the computed planet positions with the NASA JPL Horizons service at the same instant and gives the differences in arcseconds. Sends the instant and the planet names to JPL Horizons, no birth data.",
+    description: "Compares the computed planet positions with the NASA JPL Horizons service at the same instant and gives the differences in arcseconds. The statut field says whether every planet could be checked. Sends the instant and the planet names to JPL Horizons, no birth data.",
     inputSchema: {
       datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
       bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
@@ -1046,12 +1042,17 @@ server.registerTool(
         }
       }),
     );
+    // Un corps sans réponse ne doit pas passer pour vérifié.
+    const nonVerifies = rows.filter((r) => "erreur" in r).map((r) => r.corps);
     const ecarts = rows.map((r) => Math.abs((r as any).ecartArcsec)).filter((n) => Number.isFinite(n));
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
       moteur: getEngineAt(jd),
       source: "JPL Horizons (ssd.jpl.nasa.gov), quantité 31 — ObsEcLon géocentrique apparente",
+      statut: !ecarts.length ? "echec" : nonVerifies.length ? "partiel" : "complet",
+      corpsVerifies: ecarts.length,
+      corpsNonVerifies: nonVerifies,
       resume: ecarts.length
         ? {
             ecartMaxArcsec: Number(Math.max(...ecarts).toFixed(2)),
