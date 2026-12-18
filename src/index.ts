@@ -23,6 +23,7 @@ import {
   computeChartFromJD,
   computeCurrentSky,
   moonPhase,
+  computeMoonDistance,
   allPositions,
   computeAstrocartography,
   calculateAspects,
@@ -164,6 +165,9 @@ function isCalendarDate(date: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(date);
 }
 
+/** Distance Terre-Lune moyenne (demi-grand axe de l'orbite), en km. */
+const MOON_MEAN_KM = 384_400;
+
 /** Nom de signe FR depuis une longitude écliptique. */
 function signOf(lon: number): string | null {
   return SIGNS_FR[signIdxOf(lon)] ?? null;
@@ -207,7 +211,7 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.3.3",
+  version: "0.3.4",
 });
 
 // ────────────────────────────────────────────────────────────
@@ -236,13 +240,17 @@ server.tool(
 // Tool — phase de la Lune
 server.tool(
   "get_moon_phase",
-  "Phase de la Lune (nom, illumination %, description) à un instant donné, dérivée de la position réelle Soleil/Lune.",
+  "Phase de la Lune (nom, illumination %, description) et distance Terre-Lune en km à un instant donné, " +
+    "avec le prochain périgée et le prochain apogée (dates et distances). Dérivé des positions réelles.",
   {
     datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
     const mp = moonPhase(jd);
+    const dist = computeMoonDistance(jd);
+    const apsis = (a: { jd: number; km: number } | null) =>
+      a && { dateUTC: jdToDate(a.jd).toISOString(), km: Math.round(a.km) };
     return jsonResult({
       datetimeUTC: parseUtc(datetime).toISOString(),
       jd,
@@ -251,6 +259,15 @@ server.tool(
       emoji: mp.emoji,
       illumination: Number((mp.illumination * 100).toFixed(1)) + " %",
       description: mp.description,
+      // MCP-MOON-DISTANCE-V1 : null hors 1850-2150, jamais de valeur approchée.
+      distanceTerreLune: dist && {
+        km: Math.round(dist.km),
+        ecartMoyenneKm: Math.round(dist.km - MOON_MEAN_KM),
+        tendance: dist.radialSpeed < 0 ? "s'approche" : "s'éloigne",
+        prochainPerigee: apsis(dist.nextPerigee),
+        prochainApogee: apsis(dist.nextApogee),
+        note: "Distance géométrique de centre à centre ; moyenne = 384 400 km.",
+      },
     });
   },
 );

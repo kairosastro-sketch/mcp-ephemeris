@@ -90,6 +90,7 @@ import {
   longitudeDe440,
   isRetrogradeDe440,
   moonPhaseDe440,
+  moonDistanceDe440,
   equatorialPositionsDe440,
   ensureDe440Loaded,
   isDe440Loaded,
@@ -101,6 +102,7 @@ import {
   findNextSolarEclipseDe440,
   findNextLunarEclipseDe440,
 } from "./de440-engine.js";
+import type { MoonDistance } from "./de440/moon-distance.js";
 
 // ──────────────────────────────────────────────────────────
 // Résolution du moteur (une seule fois)
@@ -433,6 +435,11 @@ function tryDe440<T>(f: () => T): T | undefined {
 /** Nœud nord vrai (osculateur), ou null si aucun moteur ne le fournit. */
 export function computeTrueNode(JD: number): PlanetPosition | null {
   return onDe440(JD) ? trueNodeDe440(JD) : trueNodeSwiss(JD);
+}
+
+/** Distance Terre-Lune (DE440 seulement) ; null hors de la période du fichier. */
+export function computeMoonDistance(JD: number): MoonDistance | null {
+  return onDe440(JD) ? moonDistanceDe440(JD) : null;
 }
 
 export function computeSolarEclipseDetails(JD: number): SolarEclipseDetails | null {

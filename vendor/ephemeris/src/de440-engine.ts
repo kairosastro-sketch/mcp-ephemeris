@@ -47,6 +47,7 @@ import {
 import { loadCompactFile } from "./de440/compact.js";
 import { lunarAngularMomentumIcrf, osculatingApogeeIcrf } from "./de440/lunar.js";
 import { deltaT } from "./de440/deltat.js";
+import { moonDistance, type MoonDistance } from "./de440/moon-distance.js";
 import { housesDe440 } from "./de440/houses.js";
 import {
   findNextLunarEclipse, findNextSolarEclipse, lunarEclipseDetails, solarEclipseDetails,
@@ -243,6 +244,11 @@ export function allPositionsDe440(JD: number): Record<string, PlanetPosition> {
  */
 export function trueNodeDe440(JD: number): PlanetPosition {
   return position("trueNode", JD + deltaT(JD) / 86400);
+}
+
+/** Distance Terre-Lune géométrique, prochains périgée et apogée, pour un JD UT. */
+export function moonDistanceDe440(JD: number): MoonDistance {
+  return moonDistance(eph(), JD, _range!.end);
 }
 
 // Éclipses (de440/eclipses.ts). JD UT ; une recherche qui sortirait du

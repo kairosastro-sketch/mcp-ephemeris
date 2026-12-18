@@ -42,7 +42,7 @@ configuration.
 | Tool | Input | Output |
 |---|---|---|
 | `get_planet_positions` | `datetime` (ISO UTC) | ecliptic positions of all bodies (sign, degree, retro) |
-| `get_moon_phase` | `datetime` (ISO UTC) | moon phase, illumination %, description |
+| `get_moon_phase` | `datetime` (ISO UTC) | moon phase, illumination %, description, Earth-Moon distance (km), next perigee and apogee |
 | `get_current_sky` | `latitude`, `longitude` | the sky right now (current transits) for a place |
 | `get_aspects` | `datetime` (ISO UTC) | grid of major + minor aspects between bodies |
 
