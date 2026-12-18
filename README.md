@@ -11,6 +11,8 @@ ephemeris** in pure TypeScript (no native addon, nothing to compile), and
 
 *(Version française : <https://ludivin.com/notre-moteur>)*
 
+Nothing to install? Use the hosted server: `https://ludivin.com/api/mcp`. [Setup, examples and troubleshooting](https://ludivin.com/en/notre-moteur) · [Privacy policy](https://ludivin.com/en/confidentialite#mcp)
+
 ## Quick start (Claude Desktop)
 
 Open **Settings → Developer → Edit Config**, then add:

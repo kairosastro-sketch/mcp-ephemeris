@@ -208,12 +208,21 @@ function jsonResult(value: unknown) {
 
 // Schéma commun « naissance » (réutilisé par natal, transits, synastrie…).
 const BIRTH_SHAPE = {
-  date: z.string().describe("Date de naissance locale, format YYYY-MM-DD, ex. \"1990-05-21\"."),
-  time: z.string().describe("Heure de naissance locale, format HH:mm (24 h), ex. \"14:30\"."),
-  timezone: z.string().describe("Fuseau IANA du lieu de naissance, ex. \"Europe/Paris\"."),
-  latitude: z.number().min(-90).max(90).describe("Latitude en degrés décimaux (positif = Nord)."),
-  longitude: z.number().min(-180).max(180).describe("Longitude en degrés décimaux (positif = Est)."),
+  date: z.string().describe("Local date of birth, YYYY-MM-DD, e.g. \"1990-05-21\"."),
+  time: z.string().describe("Local time of birth, 24-hour HH:mm, e.g. \"14:30\". Do not convert it to UTC."),
+  timezone: z.string().describe("IANA time zone of the birth place, e.g. \"Europe/Paris\"."),
+  latitude: z.number().min(-90).max(90).describe("Latitude of the birth place in decimal degrees (north is positive)."),
+  longitude: z.number().min(-180).max(180).describe("Longitude of the birth place in decimal degrees (east is positive)."),
 };
+
+// MCP-DIRECTORY-READY-V1 : mentions exigées par les annuaires Claude et ChatGPT.
+// Tous les outils calculent, sans rien modifier. Seul validate_against_horizons
+// interroge un service extérieur (openWorldHint). Titres et descriptions en
+// anglais pour les annuaires ; les champs des réponses restent en français.
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const INSTRUCTIONS = "Astrology and ephemeris calculations from NASA JPL DE440 data. All tools are read-only. " +
+  "Field names, sign names and notes in the results are in French (signe = sign, maison = house, orbe = orb, moteur = engine). " +
+  "All result times are in UTC.";
 
 const BODY_ENUM = z.enum([
   "sun", "moon", "mercury", "venus", "mars",
@@ -229,20 +238,23 @@ const RETRO_BODY_ENUM = z.enum([
 
 const server = new McpServer({
   name: "ludivin-ephemeris",
-  version: "0.4.0",
-});
+  version: "0.4.1",
+}, { instructions: INSTRUCTIONS });
 
 // ────────────────────────────────────────────────────────────
 // GROUPE 1 — Positions & ciel du moment
 // ────────────────────────────────────────────────────────────
 
 // Tool — positions planétaires à un instant donné
-server.tool(
+server.registerTool(
   "get_planet_positions",
-  "Positions écliptiques géocentriques de tous les corps (Soleil→Pluton, nœuds, Lilith) à un instant donné. " +
-    "Calculé côté serveur par le moteur d'éphéméride — jamais estimé par le modèle.",
   {
-    datetime: z.string().describe("Instant en ISO 8601 avec fuseau (Z ou ±HH:MM), ex. \"2026-07-18T14:00:00Z\"."),
+    title: "Planet positions",
+    description: "Geocentric ecliptic positions of the Sun, Moon, planets, lunar nodes and Lilith at a given instant: longitude, sign, degree in sign and retrograde status. Use it for the sky at a date, without a birth chart.",
+    inputSchema: {
+      datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -256,12 +268,15 @@ server.tool(
 );
 
 // Tool — phase de la Lune
-server.tool(
+server.registerTool(
   "get_moon_phase",
-  "Phase de la Lune (nom, illumination %, description) et distance Terre-Lune en km à un instant donné, " +
-    "avec le prochain périgée et le prochain apogée (dates et distances). Dérivé des positions réelles.",
   {
-    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+    title: "Moon phase and distance",
+    description: "Moon phase (name, illumination, description) and Earth-Moon distance in km at a given instant, with the next perigee and apogee.",
+    inputSchema: {
+      datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -291,12 +306,16 @@ server.tool(
 );
 
 // Tool — le ciel « maintenant » (transits du moment), pour un lieu
-server.tool(
+server.registerTool(
   "get_current_sky",
-  "Le ciel à l'instant présent (transits du moment) pour un lieu donné : positions en maisons + aspects.",
   {
-    latitude: z.number().min(-90).max(90).describe("Latitude en degrés décimaux (positif = Nord)."),
-    longitude: z.number().min(-180).max(180).describe("Longitude en degrés décimaux (positif = Est)."),
+    title: "Current sky",
+    description: "The sky right now for a place: planet positions with houses, aspects, retrograde planets and Moon phase.",
+    inputSchema: {
+      latitude: z.number().min(-90).max(90).describe("Latitude in decimal degrees (north is positive)."),
+      longitude: z.number().min(-180).max(180).describe("Longitude in decimal degrees (east is positive)."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ latitude, longitude }) => {
     const chart = computeCurrentSky(latitude, longitude);
@@ -313,12 +332,15 @@ server.tool(
 );
 
 // Tool — aspects majeurs+mineurs à un instant (grille natale sur le ciel)
-server.tool(
+server.registerTool(
   "get_aspects",
-  "Aspects (majeurs et mineurs) entre les planètes à un instant donné, avec orbe et tonalité. " +
-    "Grille d'aspects calculée par le moteur, pas estimée.",
   {
-    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+    title: "Aspects at an instant",
+    description: "Major and minor aspects between the planets at a given instant, with their orbs. Use it for the sky itself; for a birth chart, use get_natal_chart.",
+    inputSchema: {
+      datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -336,19 +358,19 @@ server.tool(
 // ────────────────────────────────────────────────────────────
 
 // Tool — thème natal complet (avec choix zodiaque + système de maisons)
-server.tool(
+server.registerTool(
   "get_natal_chart",
-  "Thème natal complet : positions en maisons, cuspides des 12 maisons, aspects, ASC/MC, phase lunaire, " +
-    "Lots hermétiques, et le terme égyptien (Ptolémée/Valens) de chaque corps et angle. " +
-    "Prend une date/heure LOCALE + fuseau IANA + coordonnées. Zodiaque tropical (défaut) ou sidéral " +
-    "(Lahiri), et système de maisons au choix (Placidus par défaut).",
   {
-    ...BIRTH_SHAPE,
-    zodiac: z.enum(["tropical", "sidereal"]).optional()
-      .describe("Zodiaque : \"tropical\" (défaut, occidental) ou \"sidereal\" (ayanamsa Lahiri)."),
-    houseSystem: z.enum(["placidus", "equal", "whole_sign", "koch", "porphyry", "regiomontanus", "campanus"]).optional()
-      .describe("Système de maisons (défaut \"placidus\"). Tous les systèmes sont exacts sous les moteurs de440 et swisseph ; " +
-        "en repli AstraCore, Regiomontanus/Campanus/Koch passent en Placidus (signalé par le champ systemeMaisons retourné)."),
+    title: "Birth chart",
+    description: "Full birth chart from a local date and time, time zone and coordinates: planets in signs and houses, 12 house cusps, Ascendant and Midheaven, aspects, Moon phase, Hermetic Lots and Egyptian terms.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      zodiac: z.enum(["tropical", "sidereal"]).optional()
+        .describe("Zodiac: \"tropical\" (default, Western) or \"sidereal\" (Lahiri ayanamsa)."),
+      houseSystem: z.enum(["placidus", "equal", "whole_sign", "koch", "porphyry", "regiomontanus", "campanus"]).optional()
+        .describe("House system (default \"placidus\"). The systemeMaisons field of the result gives the one actually used."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, zodiac, houseSystem }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -399,15 +421,17 @@ server.tool(
 );
 
 // Tool — transits du moment croisés au thème natal
-server.tool(
+server.registerTool(
   "get_transits",
-  "Transits croisés au thème natal : aspects entre les planètes qui transitent (aujourd'hui ou à une " +
-    "date donnée) et les planètes de naissance ainsi que l'Ascendant et le Milieu du Ciel natals, " +
-    "triés par orbe. Le cœur des « prévisions ».",
   {
-    ...BIRTH_SHAPE,
-    datetime: z.string().optional()
-      .describe("Instant du transit en ISO UTC (défaut : maintenant), ex. \"2026-07-19T09:00:00Z\"."),
+    title: "Transits to a birth chart",
+    description: "Aspects between the planets at one instant (now by default) and the natal planets, Ascendant and Midheaven, sorted by orb. For the dates of transits over a period, use get_transit_dates.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      datetime: z.string().optional()
+        .describe("Instant of the transits, ISO 8601 with a time zone. Omit it for the current moment."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, datetime }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -438,19 +462,21 @@ server.tool(
 );
 
 // Tool — MCP-TRANSIT-DATES-V1 : dates exactes des transits sur une période
-server.tool(
+server.registerTool(
   "get_transit_dates",
-  "Dates des transits au thème natal sur une période : pour chaque aspect majeur, la fenêtre à moins de 1°, " +
-    "les instants exacts (plusieurs si la planète rétrograde) ou, sans contact exact, le moment où elle est au plus près. " +
-    "À utiliser pour une année ou des mois à venir, au lieu d'appeler get_transits date par date.",
   {
-    ...BIRTH_SHAPE,
-    start: z.string().describe("Début de la période, ISO UTC, ex. \"2027-01-01\"."),
-    end: z.string().describe(`Fin de la période, ISO UTC. Maximum ${MAX_CONTACT_YEARS} ans, ou ${MAX_MOON_CONTACT_DAYS} jours si la Lune est demandée.`),
-    bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
-      .describe("Planètes qui transitent (défaut : Jupiter, Saturne, Uranus, Neptune, Pluton)."),
-    natalPoints: z.array(NATAL_POINT_ENUM).min(1).max(NATAL_POINT_ENUM.options.length).optional()
-      .describe("Points natals visés (défaut : les dix planètes, l'Ascendant et le Milieu du Ciel). Heure de naissance inconnue : omettre ascendant et milieuDuCiel."),
+    title: "Transit dates over a period",
+    description: "Dates of the transits to a birth chart over a period. For each major aspect: the window within 1°, the exact instants (several if the planet is retrograde), or the closest moment if it is never exact. Use it for the coming months or a year.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      start: z.string().describe("Start of the period, ISO 8601, e.g. \"2027-01-01\"."),
+      end: z.string().describe(`End of the period, ISO 8601. Maximum ${MAX_CONTACT_YEARS} years, or ${MAX_MOON_CONTACT_DAYS} days if the Moon is included.`),
+      bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
+        .describe("Transiting planets (default: Jupiter, Saturn, Uranus, Neptune and Pluto)."),
+      natalPoints: z.array(NATAL_POINT_ENUM).min(1).max(NATAL_POINT_ENUM.options.length).optional()
+        .describe("Natal points (default: the ten planets, the Ascendant and the Midheaven). If the birth time is unknown, leave out ascendant and milieuDuCiel."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, start, end, bodies, natalPoints }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -495,13 +521,16 @@ server.tool(
 );
 
 // Tool — synastrie (deux thèmes)
-server.tool(
+server.registerTool(
   "get_synastry",
-  "Synastrie : positions et signes des deux personnes, aspects entre leurs planètes, et aspects des planètes " +
-    "de l'une à l'Ascendant et au Milieu du Ciel de l'autre, triés par orbe, avec un résumé harmonie/tension.",
   {
-    personA: z.object(BIRTH_SHAPE).describe("Naissance de la personne A."),
-    personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
+    title: "Synastry between two people",
+    description: "Compares two birth charts: positions and signs of both people, aspects between their planets, and aspects to each other's Ascendant and Midheaven, sorted by orb.",
+    inputSchema: {
+      personA: z.object(BIRTH_SHAPE).describe("Birth data of person A."),
+      personB: z.object(BIRTH_SHAPE).describe("Birth data of person B."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ personA, personB }) => {
     const convA = birthToUtc(personA), convB = birthToUtc(personB);
@@ -546,13 +575,16 @@ server.tool(
 );
 
 // Tool — thème composite (mi-points de deux thèmes)
-server.tool(
+server.registerTool(
   "get_composite_chart",
-  "Thème composite par mi-points : pour chaque corps, le point milieu circulaire entre les deux thèmes " +
-    "(convention Robert Hand). Représente la relation elle-même.",
   {
-    personA: z.object(BIRTH_SHAPE).describe("Naissance de la personne A."),
-    personB: z.object(BIRTH_SHAPE).describe("Naissance de la personne B."),
+    title: "Composite chart",
+    description: "Midpoint composite chart of two people: for each planet, the midpoint between the two birth charts. Returns positions and signs, without aspects.",
+    inputSchema: {
+      personA: z.object(BIRTH_SHAPE).describe("Birth data of person A."),
+      personB: z.object(BIRTH_SHAPE).describe("Birth data of person B."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ personA, personB }) => {
     const convA = birthToUtc(personA), convB = birthToUtc(personB);
@@ -574,13 +606,16 @@ server.tool(
 );
 
 // Tool — progressions secondaires (« un jour = un an »)
-server.tool(
+server.registerTool(
   "get_secondary_progressions",
-  "Progressions secondaires (méthode « un jour après la naissance = une année de vie ») : positions " +
-    "planétaires progressées à une date cible. La Lune progressée (~1 signe / 2,5 ans) est la plus lue.",
   {
-    ...BIRTH_SHAPE,
-    targetDate: z.string().describe("Date pour laquelle progresser le thème, format YYYY-MM-DD."),
+    title: "Secondary progressions",
+    description: "Secondary progressed positions at a target date (one day after birth stands for one year of life).",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      targetDate: z.string().describe("Date to progress the chart to, YYYY-MM-DD."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, targetDate }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -604,14 +639,16 @@ server.tool(
 );
 
 // Tool — arc solaire : points natals dirigés + contacts dirigé→natal
-server.tool(
+server.registerTool(
   "get_solar_arc",
-  "Directions en arc solaire à une date cible : tous les points natals (planètes, ASC, MC) avancent " +
-    "de l'arc parcouru par le Soleil progressé (≈ 1° par an de vie). Renvoie l'arc, les positions " +
-    "dirigées et les contacts dirigé→natal à moins de 1° (orbe classique des directions).",
   {
-    ...BIRTH_SHAPE,
-    targetDate: z.string().describe("Date pour laquelle diriger le thème, format YYYY-MM-DD."),
+    title: "Solar arc directions",
+    description: "Solar arc directions at a target date: the arc, the directed planets, Ascendant and Midheaven, and their contacts within 1° of the natal points.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      targetDate: z.string().describe("Date to direct the chart to, YYYY-MM-DD."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, targetDate }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -650,15 +687,18 @@ server.tool(
 );
 
 // Tool — retour solaire
-server.tool(
+server.registerTool(
   "get_solar_return",
-  "Retour solaire d'une année donnée : l'instant exact où le Soleil retrouve sa longitude natale, " +
-    "et le thème dressé à cet instant (pour le lieu de résidence si fourni, sinon lieu de naissance).",
   {
-    ...BIRTH_SHAPE,
-    year: z.number().int().describe("Année du retour solaire, ex. 2026."),
-    returnLatitude: z.number().min(-90).max(90).optional().describe("Latitude du lieu au moment du retour (défaut : lieu de naissance)."),
-    returnLongitude: z.number().min(-180).max(180).optional().describe("Longitude du lieu au moment du retour (défaut : lieu de naissance)."),
+    title: "Solar return",
+    description: "Solar return of a given year: the exact instant the Sun comes back to its natal longitude, and the chart for that instant.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      year: z.number().int().describe("Year of the solar return, e.g. 2026."),
+      returnLatitude: z.number().min(-90).max(90).optional().describe("Latitude of the place at the time of the return (default: birth place)."),
+      returnLongitude: z.number().min(-180).max(180).optional().describe("Longitude of the place at the time of the return (default: birth place)."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, year, returnLatitude, returnLongitude }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -688,13 +728,16 @@ server.tool(
 );
 
 // Tool — retour lunaire
-server.tool(
+server.registerTool(
   "get_lunar_return",
-  "Retour lunaire : le prochain instant, après une date de référence, où la Lune retrouve sa longitude " +
-    "natale (~tous les 27,3 jours), et le thème à cet instant.",
   {
-    ...BIRTH_SHAPE,
-    after: z.string().optional().describe("Chercher le retour après cet instant ISO UTC (défaut : maintenant)."),
+    title: "Lunar return",
+    description: "Next lunar return after a reference date: the instant the Moon comes back to its natal longitude (about every 27.3 days), and the chart for that instant.",
+    inputSchema: {
+      ...BIRTH_SHAPE,
+      after: z.string().optional().describe("Find the first return after this instant, ISO 8601 with a time zone. Omit it for the current moment."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date, time, timezone, latitude, longitude, after }) => {
     const conv = birthToUtc({ date, time, timezone, longitude });
@@ -722,14 +765,17 @@ server.tool(
 // ────────────────────────────────────────────────────────────
 
 // Tool — ingrès (changements de signe) d'un corps sur une plage
-server.tool(
+server.registerTool(
   "get_ingresses",
-  "Ingrès : dates auxquelles un corps change de signe sur une plage donnée (entrées/sorties de signe), " +
-    "robuste aux passages rétrogrades.",
   {
-    body: BODY_ENUM.describe("Corps à suivre."),
-    start: z.string().describe("Début de la plage, ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
-    end: z.string().describe(`Fin de la plage, ISO UTC. Plage maximale : ${MAX_INGRESS_YEARS} ans (${MAX_MOON_INGRESS_YEARS} ans pour la Lune).`),
+    title: "Sign changes of a planet",
+    description: "Dates when the Sun, the Moon or a planet changes sign over a period, including retrograde re-entries.",
+    inputSchema: {
+      body: BODY_ENUM.describe("Body to follow."),
+      start: z.string().describe("Start of the period, ISO 8601, e.g. \"2026-01-01T00:00:00Z\"."),
+      end: z.string().describe(`End of the period, ISO 8601. Maximum ${MAX_INGRESS_YEARS} years (${MAX_MOON_INGRESS_YEARS} years for the Moon).`),
+    },
+    annotations: READ_ONLY,
   },
   async ({ body, start, end }) => {
     const j0 = dateToJd(parseUtc(start));
@@ -752,14 +798,17 @@ server.tool(
 );
 
 // Tool — fenêtres/stations de rétrogradation d'un corps sur une plage
-server.tool(
+server.registerTool(
   "get_retrograde_windows",
-  "Stations de rétrogradation : dates auxquelles un corps change de direction (station rétrograde ou " +
-    "directe) sur une plage donnée. Le Soleil et la Lune ne rétrogradent jamais.",
   {
-    body: RETRO_BODY_ENUM.describe("Corps à suivre (Mercure→Pluton)."),
-    start: z.string().describe("Début de la plage, ISO UTC."),
-    end: z.string().describe(`Fin de la plage, ISO UTC. Plage maximale : ${MAX_STATION_YEARS} ans.`),
+    title: "Retrograde stations",
+    description: "Dates when a planet turns retrograde or direct over a period.",
+    inputSchema: {
+      body: RETRO_BODY_ENUM.describe("Planet to follow (Mercury to Pluto)."),
+      start: z.string().describe("Start of the period, ISO 8601."),
+      end: z.string().describe(`End of the period, ISO 8601. Maximum ${MAX_STATION_YEARS} years.`),
+    },
+    annotations: READ_ONLY,
   },
   async ({ body, start, end }) => {
     const j0 = dateToJd(parseUtc(start));
@@ -780,13 +829,16 @@ server.tool(
 );
 
 // Tool — détail d'une éclipse (magnitude, saros) à une date d'éclipse connue
-server.tool(
+server.registerTool(
   "get_eclipse_details",
-  "Détail d'une éclipse (magnitude, obscuration, type, série de Saros, position dans le zodiaque) pour une date d'éclipse connue. " +
-    "Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
-    datetime: z.string().describe("Instant de l'éclipse en ISO UTC, ex. \"2026-08-12T17:46:00Z\"."),
-    kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à détailler."),
+    title: "Eclipse details",
+    description: "Details of an eclipse whose date is known: magnitude, obscuration, type, Saros series and zodiac position. To find the date of an eclipse, use get_next_eclipse.",
+    inputSchema: {
+      datetime: z.string().describe("Instant within 24 hours of the eclipse maximum, ISO 8601, e.g. \"2026-08-12T17:46:00Z\"."),
+      kind: z.enum(["solar", "lunar"]).describe("Kind of eclipse."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ datetime, kind }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -811,14 +863,17 @@ server.tool(
 );
 
 // Tool — prochaine (ou précédente) éclipse à partir d'une date
-server.tool(
+server.registerTool(
   "get_next_eclipse",
-  "Trouve la prochaine (ou précédente) éclipse solaire ou lunaire à partir d'une date : instant du " +
-    "maximum, type, position dans le zodiaque et fenêtres de contact. Calculée par le moteur de440 (1850-2150) ou swisseph (retourne null en AstraCore).",
   {
-    from: z.string().describe("Chercher à partir de cet instant ISO UTC, ex. \"2026-01-01T00:00:00Z\"."),
-    kind: z.enum(["solar", "lunar"]).describe("Type d'éclipse à chercher."),
-    backward: z.boolean().optional().describe("true = chercher la précédente au lieu de la prochaine (défaut false)."),
+    title: "Next or previous eclipse",
+    description: "Finds the next or previous solar or lunar eclipse from a date: instant of maximum, type, zodiac position and contact times.",
+    inputSchema: {
+      from: z.string().describe("Search from this instant, ISO 8601, e.g. \"2026-01-01T00:00:00Z\"."),
+      kind: z.enum(["solar", "lunar"]).describe("Kind of eclipse."),
+      backward: z.boolean().optional().describe("true to search for the previous eclipse (default false)."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ from, kind, backward }) => {
     const jd = dateToJd(parseUtc(from));
@@ -848,12 +903,15 @@ server.tool(
 // ────────────────────────────────────────────────────────────
 
 // Tool — astrocartographie : lignes planétaires + parans à un instant
-server.tool(
+server.registerTool(
   "get_astrocartography",
-  "Astrocartographie à un instant donné : pour chaque corps, les méridiens MC/IC et le nombre de points " +
-    "des courbes lever/coucher, plus les parans (croisements de lignes).",
   {
-    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-18T14:00:00Z\"."),
+    title: "Astrocartography",
+    description: "Astrocartography at an instant: Midheaven and Imum Coeli meridians of each planet, size of its rising and setting curves, and parans (line crossings).",
+    inputSchema: {
+      datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ datetime }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -880,12 +938,15 @@ server.tool(
 );
 
 // Tool — numérologie chemin de vie (fait déterministe, pas une lecture LLM)
-server.tool(
+server.registerTool(
   "get_life_path",
-  "Nombre du chemin de vie (numérologie pythagoricienne) calculé depuis la date de naissance locale. " +
-    "Fait déterministe, jamais estimé par le modèle.",
   {
-    date: z.string().describe("Date de naissance locale, format YYYY-MM-DD."),
+    title: "Life path number",
+    description: "Life path number (Pythagorean numerology) from a date of birth.",
+    inputSchema: {
+      date: z.string().describe("Date of birth, YYYY-MM-DD."),
+    },
+    annotations: READ_ONLY,
   },
   async ({ date }) => {
     if (!isCalendarDate(date)) throw new Error(`date invalide : "${date}" (attendu YYYY-MM-DD, jour existant)`);
@@ -894,11 +955,14 @@ server.tool(
 );
 
 // Tool — diagnostic du moteur (transparence sur la précision réelle)
-server.tool(
+server.registerTool(
   "get_engine_diagnostic",
-  "Diagnostic du moteur de calcul : quel moteur est actif (de440 ou swisseph sub-arcseconde vs AstraCore), " +
-    "si l'addon natif a chargé, et pourquoi. Utile pour vérifier la précision dont vous bénéficiez.",
-  {},
+  {
+    title: "Engine diagnostic",
+    description: "Which calculation engine is active (JPL DE440, Swiss Ephemeris or the AstraCore fallback) and why. Use it to check the precision of the results.",
+    inputSchema: {},
+    annotations: READ_ONLY,
+  },
   async () => {
     return jsonResult({ moteur: getActiveEngine(), diagnostic: getEngineDiagnostic() });
   },
@@ -948,14 +1012,17 @@ function arcsecDelta(a: number, b: number): number {
   return d * 3600;
 }
 
-server.tool(
+server.registerTool(
   "validate_against_horizons",
-  "Preuve d'exactitude : compare nos positions planétaires à la référence mondiale JPL Horizons (NASA) " +
-    "au même instant, et donne l'écart en secondes d'arc. Nécessite un accès réseau.",
   {
-    datetime: z.string().describe("Instant en ISO 8601 UTC, ex. \"2026-07-19T00:00:00Z\"."),
-    bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
-      .describe("Sous-ensemble de corps à valider (défaut : les 10 classiques)."),
+    title: "Check against NASA JPL Horizons",
+    description: "Compares the computed planet positions with the NASA JPL Horizons service at the same instant and gives the differences in arcseconds. Sends the instant and the planet names to JPL Horizons, no birth data.",
+    inputSchema: {
+      datetime: z.string().describe("ISO 8601 instant with a time zone (Z or ±HH:MM), e.g. \"2026-07-18T14:00:00Z\". A bare date means 00:00 UTC."),
+      bodies: z.array(BODY_ENUM).min(1).max(BODY_ENUM.options.length).optional()
+        .describe("Planets to check (default: all ten)."),
+    },
+    annotations: { ...READ_ONLY, openWorldHint: true },
   },
   async ({ datetime, bodies }) => {
     const jd = dateToJd(parseUtc(datetime));
@@ -972,7 +1039,7 @@ server.tool(
             corps: k,
             notreLongitude: Number(mine.toFixed(5)),
             horizonsLongitude: Number(ref.toFixed(5)),
-            ecartArcsec: Number(ecart.toFixed(1)),
+            ecartArcsec: Number(ecart.toFixed(2)),
           };
         } catch (e) {
           return { corps: k, erreur: String((e as Error)?.message ?? e) };
@@ -987,8 +1054,8 @@ server.tool(
       source: "JPL Horizons (ssd.jpl.nasa.gov), quantité 31 — ObsEcLon géocentrique apparente",
       resume: ecarts.length
         ? {
-            ecartMaxArcsec: Number(Math.max(...ecarts).toFixed(1)),
-            ecartMoyenArcsec: Number((ecarts.reduce((a, b) => a + b, 0) / ecarts.length).toFixed(1)),
+            ecartMaxArcsec: Number(Math.max(...ecarts).toFixed(2)),
+            ecartMoyenArcsec: Number((ecarts.reduce((a, b) => a + b, 0) / ecarts.length).toFixed(2)),
           }
         : null,
       note: getEngineAt(jd) === "astracore"
