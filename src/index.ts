@@ -379,7 +379,7 @@ server.tool(
     const natalJd = conv.jdUT;
     const natalChart = computeChartFromJD(natalJd, latitude, longitude);
     const natal = natalChart.planets;
-    const transitDate = datetime ? parseUtc(datetime) : new Date();
+    const transitDate = datetime !== undefined ? parseUtc(datetime) : new Date(); // "" = erreur, pas « maintenant »
     const transitJd = dateToJd(transitDate);
     const transit = allPositions(transitJd);
     // MCP-WHEEL-PARITY-V1 : l'Ascendant et le Milieu du Ciel natals sont des
@@ -589,7 +589,7 @@ server.tool(
     const natalJd = conv.jdUT;
     const natalMoon = bodyLongitude("moon", natalJd);
     if (natalMoon == null) throw new Error("Lune natale introuvable (moteur).");
-    const fromJd = dateToJd(after ? parseUtc(after) : new Date());
+    const fromJd = dateToJd(after !== undefined ? parseUtc(after) : new Date()); // "" = erreur, pas « maintenant »
     const returnJd = findLongitudeReturn("moon", natalMoon, fromJd, fromJd + 30, 0.25);
     if (returnJd == null) throw new Error("Retour lunaire introuvable dans les 30 jours.");
     const chart = computeChartFromJD(returnJd, latitude, longitude);
